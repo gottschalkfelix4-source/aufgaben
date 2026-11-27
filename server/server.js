@@ -1,0 +1,423 @@
+// Aufgaben – Sync-Server mit Benutzerkonten und Web-Oberfläche
+// Keine externen Abhängigkeiten: nutzt nur Node.js-Bordmittel (http, crypto, sqlite).
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/* ---------------------------------------------------------
+   Konfiguration (über Umgebungsvariablen)
+   --------------------------------------------------------- */
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const APP_DIR = path.resolve(process.env.APP_DIR || path.join(__dirname, '..', 'app'));
+const ENV_REGISTRATION = (process.env.ALLOW_REGISTRATION ?? 'true').toLowerCase() !== 'false';
+const SESSION_DAYS = Number(process.env.SESSION_DAYS || 90);
+const MAX_BODY = 8 * 1024 * 1024;
+const TOMBSTONE_DAYS = 120;
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+/* ---------------------------------------------------------
+   Datenbank
+   --------------------------------------------------------- */
+const db = new DatabaseSync(path.join(DATA_DIR, 'aufgaben.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    pass_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    client TEXT
+  );
+  CREATE TABLE IF NOT EXISTS docs (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+
+const q = {
+  userCount: db.prepare('SELECT COUNT(*) AS n FROM users'),
+  userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
+  userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+  insertUser: db.prepare('INSERT INTO users (username, display_name, pass_hash, salt, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  updatePass: db.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?'),
+  updateName: db.prepare('UPDATE users SET display_name = ? WHERE id = ?'),
+  setAdmin: db.prepare('UPDATE users SET is_admin = ? WHERE id = ?'),
+  deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+  listUsers: db.prepare(`SELECT u.id, u.username, u.display_name, u.is_admin, u.created_at,
+      (SELECT MAX(last_seen) FROM sessions s WHERE s.user_id = u.id) AS last_seen,
+      d.updated_at AS synced_at
+    FROM users u LEFT JOIN docs d ON d.user_id = u.id ORDER BY u.created_at`),
+  adminCount: db.prepare('SELECT COUNT(*) AS n FROM users WHERE is_admin = 1'),
+  insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, last_seen, client) VALUES (?, ?, ?, ?, ?)'),
+  sessionByHash: db.prepare('SELECT * FROM sessions WHERE token_hash = ?'),
+  touchSession: db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?'),
+  deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
+  deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?'),
+  purgeSessions: db.prepare('DELETE FROM sessions WHERE last_seen < ?'),
+  getDoc: db.prepare('SELECT * FROM docs WHERE user_id = ?'),
+  upsertDoc: db.prepare(`INSERT INTO docs (user_id, data, rev, updated_at) VALUES (?, ?, 1, ?)
+    ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, rev = docs.rev + 1, updated_at = excluded.updated_at`),
+  getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
+  setSetting: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+};
+
+const registrationOpen = () => {
+  const row = q.getSetting.get('allow_registration');
+  return row ? row.value === 'true' : ENV_REGISTRATION;
+};
+
+/* ---------------------------------------------------------
+   Passwörter und Sitzungen
+   --------------------------------------------------------- */
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return { hash, salt };
+}
+function verifyPassword(password, user) {
+  const { hash } = hashPassword(password, user.salt);
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.pass_hash, 'hex'));
+}
+const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
+
+function createSession(userId, client) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const now = Date.now();
+  q.insertSession.run(sha256(token), userId, now, now, String(client || '').slice(0, 200));
+  return token;
+}
+
+function publicUser(u) {
+  return { id: u.id, username: u.username, displayName: u.display_name, isAdmin: !!u.is_admin, createdAt: u.created_at };
+}
+
+// Einfache Bremse gegen Passwort-Raten
+const attempts = new Map();
+function tooManyAttempts(key) {
+  const now = Date.now();
+  const a = attempts.get(key) || { n: 0, t: now };
+  if (now - a.t > 15 * 60 * 1000) { a.n = 0; a.t = now; }
+  return a.n >= 10;
+}
+function noteFailure(key) {
+  const now = Date.now();
+  const a = attempts.get(key) || { n: 0, t: now };
+  a.n++; attempts.set(key, a);
+}
+
+/* ---------------------------------------------------------
+   Zusammenführen der Daten (Sync)
+   Jede Liste/Aufgabe trägt "updatedAt"; die neuere Fassung gewinnt.
+   Gelöschte Einträge werden als Grabstein (id -> Zeitpunkt) geführt.
+   --------------------------------------------------------- */
+const emptyDoc = () => ({ lists: [], tasks: [], tombstones: {}, themes: {}, themesUpdatedAt: 0 });
+
+function sanitizeDoc(d) {
+  const out = emptyDoc();
+  if (!d || typeof d !== 'object') return out;
+  const okItem = x => x && typeof x === 'object' && typeof x.id === 'string' && x.id.length <= 100;
+  out.lists = Array.isArray(d.lists) ? d.lists.filter(okItem) : [];
+  out.tasks = Array.isArray(d.tasks) ? d.tasks.filter(okItem) : [];
+  if (d.tombstones && typeof d.tombstones === 'object') {
+    for (const [k, v] of Object.entries(d.tombstones)) if (typeof v === 'number') out.tombstones[k] = v;
+  }
+  if (d.themes && typeof d.themes === 'object') out.themes = d.themes;
+  out.themesUpdatedAt = Number(d.themesUpdatedAt) || 0;
+  return out;
+}
+
+function mergeDocs(a, b) {
+  const tomb = { ...a.tombstones };
+  for (const [k, v] of Object.entries(b.tombstones)) tomb[k] = Math.max(tomb[k] || 0, v);
+  const cutoff = Date.now() - TOMBSTONE_DAYS * 86400000;
+  for (const [k, v] of Object.entries(tomb)) if (v < cutoff) delete tomb[k];
+
+  const mergeItems = (x, y) => {
+    const map = new Map();
+    for (const it of [...x, ...y]) {
+      const cur = map.get(it.id);
+      if (!cur || (it.updatedAt || 0) > (cur.updatedAt || 0)) map.set(it.id, it);
+    }
+    return [...map.values()].filter(it => !(tomb[it.id] && tomb[it.id] >= (it.updatedAt || 0)));
+  };
+
+  const newerThemes = b.themesUpdatedAt > a.themesUpdatedAt;
+  return {
+    lists: mergeItems(a.lists, b.lists),
+    tasks: mergeItems(a.tasks, b.tasks),
+    tombstones: tomb,
+    themes: newerThemes ? b.themes : a.themes,
+    themesUpdatedAt: Math.max(a.themesUpdatedAt, b.themesUpdatedAt),
+  };
+}
+
+/* ---------------------------------------------------------
+   HTTP-Hilfen
+   --------------------------------------------------------- */
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+};
+
+function send(res, status, body, headers = {}) {
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': typeof body === 'object' && !Buffer.isBuffer(body) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(data);
+}
+const fail = (res, status, message) => send(res, status, { error: message });
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(Object.assign(new Error('Anfrage zu groß'), { status: 413 })); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(Object.assign(new Error('Ungültiges JSON'), { status: 400 })); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function authUser(req) {
+  const h = req.headers.authorization || '';
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  if (!m) return null;
+  const th = sha256(m[1].trim());
+  const s = q.sessionByHash.get(th);
+  if (!s) return null;
+  if (Date.now() - s.last_seen > SESSION_DAYS * 86400000) { q.deleteSession.run(th); return null; }
+  if (Date.now() - s.last_seen > 60000) q.touchSession.run(Date.now(), th);
+  const u = q.userById.get(s.user_id);
+  return u ? { user: u, tokenHash: th } : null;
+}
+
+const clientIp = req => (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
+
+function validCredentials(username, password) {
+  if (typeof username !== 'string' || !/^[a-zA-Z0-9._-]{3,32}$/.test(username)) return 'Benutzername: 3–32 Zeichen, nur Buchstaben, Ziffern, Punkt, Binde- und Unterstrich.';
+  if (typeof password !== 'string' || password.length < 8 || password.length > 200) return 'Das Passwort muss mindestens 8 Zeichen lang sein.';
+  return null;
+}
+
+/* ---------------------------------------------------------
+   API
+   --------------------------------------------------------- */
+async function handleApi(req, res, url) {
+  const p = url.pathname;
+  const m = req.method;
+
+  if (p === '/api/health') return send(res, 200, { ok: true });
+
+  if (p === '/api/config' && m === 'GET') {
+    return send(res, 200, { allowRegistration: registrationOpen() || q.userCount.get().n === 0, hasUsers: q.userCount.get().n > 0, name: 'Aufgaben' });
+  }
+
+  if (p === '/api/register' && m === 'POST') {
+    const body = await readJson(req);
+    const first = q.userCount.get().n === 0;
+    if (!first && !registrationOpen()) return fail(res, 403, 'Die Registrierung ist auf diesem Server deaktiviert.');
+    const err = validCredentials(body.username, body.password);
+    if (err) return fail(res, 400, err);
+    if (q.userByName.get(body.username)) return fail(res, 409, 'Dieser Benutzername ist bereits vergeben.');
+    const displayName = String(body.displayName || body.username).trim().slice(0, 60) || body.username;
+    const { hash, salt } = hashPassword(body.password);
+    const info = q.insertUser.run(body.username, displayName, hash, salt, first ? 1 : 0, Date.now());
+    const user = q.userById.get(Number(info.lastInsertRowid));
+    const token = createSession(user.id, req.headers['user-agent']);
+    return send(res, 201, { token, user: publicUser(user) });
+  }
+
+  if (p === '/api/login' && m === 'POST') {
+    const body = await readJson(req);
+    const key = clientIp(req) + '|' + String(body.username || '').toLowerCase();
+    if (tooManyAttempts(key)) return fail(res, 429, 'Zu viele Versuche. Bitte in 15 Minuten erneut versuchen.');
+    const user = typeof body.username === 'string' && q.userByName.get(body.username);
+    if (!user || typeof body.password !== 'string' || !verifyPassword(body.password, user)) {
+      noteFailure(key);
+      return fail(res, 401, 'Benutzername oder Passwort ist falsch.');
+    }
+    attempts.delete(key);
+    const token = createSession(user.id, req.headers['user-agent']);
+    return send(res, 200, { token, user: publicUser(user) });
+  }
+
+  // Ab hier nur mit Anmeldung
+  const auth = authUser(req);
+  if (!auth) return fail(res, 401, 'Nicht angemeldet.');
+  const { user, tokenHash } = auth;
+
+  if (p === '/api/logout' && m === 'POST') { q.deleteSession.run(tokenHash); return send(res, 200, { ok: true }); }
+  if (p === '/api/me' && m === 'GET') return send(res, 200, { user: publicUser(user) });
+
+  if (p === '/api/me' && m === 'PATCH') {
+    const body = await readJson(req);
+    const name = String(body.displayName || '').trim().slice(0, 60);
+    if (!name) return fail(res, 400, 'Bitte einen Namen angeben.');
+    q.updateName.run(name, user.id);
+    return send(res, 200, { user: publicUser(q.userById.get(user.id)) });
+  }
+
+  if (p === '/api/password' && m === 'POST') {
+    const body = await readJson(req);
+    if (typeof body.oldPassword !== 'string' || !verifyPassword(body.oldPassword, user)) return fail(res, 400, 'Das aktuelle Passwort stimmt nicht.');
+    const err = validCredentials(user.username, body.newPassword);
+    if (err) return fail(res, 400, err);
+    const { hash, salt } = hashPassword(body.newPassword);
+    q.updatePass.run(hash, salt, user.id);
+    q.deleteUserSessions.run(user.id, tokenHash); // andere Geräte abmelden
+    return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/sync' && m === 'POST') {
+    const incoming = sanitizeDoc(await readJson(req));
+    const row = q.getDoc.get(user.id);
+    const stored = row ? sanitizeDoc(JSON.parse(row.data)) : emptyDoc();
+    const merged = mergeDocs(stored, incoming);
+    const json = JSON.stringify(merged);
+    if (!row || json !== row.data) q.upsertDoc.run(user.id, json, Date.now());
+    const rev = q.getDoc.get(user.id).rev;
+    return send(res, 200, { ...merged, rev, serverTime: Date.now() });
+  }
+
+  // Verwaltung (nur Admins)
+  if (p.startsWith('/api/admin/')) {
+    if (!user.is_admin) return fail(res, 403, 'Nur für Administratoren.');
+
+    if (p === '/api/admin/users' && m === 'GET') {
+      return send(res, 200, {
+        users: q.listUsers.all().map(u => ({ id: u.id, username: u.username, displayName: u.display_name, isAdmin: !!u.is_admin, createdAt: u.created_at, lastSeen: u.last_seen, syncedAt: u.synced_at })),
+        allowRegistration: registrationOpen(),
+      });
+    }
+    if (p === '/api/admin/settings' && m === 'PATCH') {
+      const body = await readJson(req);
+      if (typeof body.allowRegistration === 'boolean') q.setSetting.run('allow_registration', String(body.allowRegistration));
+      return send(res, 200, { allowRegistration: registrationOpen() });
+    }
+    const um = p.match(/^\/api\/admin\/users\/(\d+)$/);
+    if (um) {
+      const target = q.userById.get(Number(um[1]));
+      if (!target) return fail(res, 404, 'Benutzer nicht gefunden.');
+      if (m === 'DELETE') {
+        if (target.id === user.id) return fail(res, 400, 'Du kannst dein eigenes Konto hier nicht löschen.');
+        q.deleteUser.run(target.id);
+        return send(res, 200, { ok: true });
+      }
+      if (m === 'PATCH') {
+        const body = await readJson(req);
+        if (typeof body.isAdmin === 'boolean') {
+          if (!body.isAdmin && target.is_admin && q.adminCount.get().n <= 1) return fail(res, 400, 'Es muss mindestens einen Administrator geben.');
+          q.setAdmin.run(body.isAdmin ? 1 : 0, target.id);
+        }
+        if (typeof body.password === 'string') {
+          const err = validCredentials(target.username, body.password);
+          if (err) return fail(res, 400, err);
+          const { hash, salt } = hashPassword(body.password);
+          q.updatePass.run(hash, salt, target.id);
+        }
+        return send(res, 200, { ok: true });
+      }
+    }
+  }
+
+  return fail(res, 404, 'Unbekannter Endpunkt.');
+}
+
+/* ---------------------------------------------------------
+   Statische Dateien (Web-Oberfläche)
+   --------------------------------------------------------- */
+function serveStatic(req, res, url) {
+  let rel = decodeURIComponent(url.pathname);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const file = path.resolve(APP_DIR, '.' + rel);
+  if (!file.startsWith(APP_DIR + path.sep)) return fail(res, 403, 'Verboten');
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) {
+      // Unbekannte Pfade auf die App umleiten, fehlende Dateien mit Endung als 404
+      if (path.extname(rel)) return send(res, 404, 'Nicht gefunden');
+      return serveStatic(req, res, new URL('/', url));
+    }
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const headers = {
+      'Content-Type': type,
+      'Content-Length': st.size,
+      'Cache-Control': file.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    };
+    if (req.method === 'HEAD') { res.writeHead(200, headers); return res.end(); }
+    res.writeHead(200, headers);
+    fs.createReadStream(file).pipe(res);
+  });
+}
+
+/* ---------------------------------------------------------
+   Server
+   --------------------------------------------------------- */
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  // CORS: Die Desktop-App spricht den Server von einer anderen Herkunft an.
+  // Anmeldung läuft über Bearer-Tokens (keine Cookies), daher ist "*" unkritisch.
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+  try {
+    if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 405, 'Methode nicht erlaubt');
+    return serveStatic(req, res, url);
+  } catch (e) {
+    if (e.status) return fail(res, e.status, e.message);
+    console.error(e);
+    return fail(res, 500, 'Interner Serverfehler');
+  }
+});
+
+setInterval(() => q.purgeSessions.run(Date.now() - SESSION_DAYS * 86400000), 6 * 3600 * 1000).unref();
+
+server.listen(PORT, HOST, () => {
+  console.log(`Aufgaben-Server läuft auf http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`Daten: ${DATA_DIR}`);
+  console.log(`Web-Oberfläche: ${APP_DIR}`);
+  console.log(`Registrierung: ${registrationOpen() ? 'offen' : 'geschlossen'}${q.userCount.get().n === 0 ? ' (erstes Konto wird Administrator)' : ''}`);
+});
+
+const shutdown = () => { server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

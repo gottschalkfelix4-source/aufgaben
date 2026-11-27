@@ -1,0 +1,132 @@
+<p align="center"><img src="app/icon.png" width="96" alt="Aufgaben"></p>
+
+<h1 align="center">Aufgaben</h1>
+
+<p align="center">To-do-Listen für Windows und den Browser – mit eigenem Sync-Server, Benutzerkonten und Konfetti.</p>
+
+---
+
+## Funktionen
+
+- **Listen:** „Mein Tag“, „Wichtig“, „Geplant“, „Aufgaben“ und beliebig viele eigene Listen
+- **Aufgaben:** Schritte, Notizen, Fälligkeitsdatum, Erinnerungen, Wiederholungen, Verschieben zwischen Listen
+- **Bedienung:** Rechtsklick-Menüs, Drag & Drop, Sortieren, Suche, Tastenkürzel (`Strg+N`, `Strg+F`, `Entf`)
+- **Designs:** 12 Farben und Verläufe pro Liste
+- **Sounds und Konfetti:** eigener Abhak-Sound und eine kleine Konfetti-Tüte beim Erledigen
+- **Sync:** Desktop-App und Browser gleichen sich über den eigenen Server ab, auch mit mehreren Geräten
+- **Konten:** Registrierung, Anmeldung, Passwort ändern, Benutzerverwaltung für Admins
+
+## Aufbau
+
+| Ordner | Inhalt |
+|---|---|
+| `app/` | Oberfläche (HTML, CSS, JavaScript) – wird von Desktop-App und Server gemeinsam genutzt |
+| `server/` | Sync-Server mit Konten, API und Web-Oberfläche (Node.js, ohne Zusatzpakete, SQLite eingebaut) |
+| `desktop/` | Desktop-App (Electron) mit Windows-Installer |
+| `unraid/` | Unraid-Template |
+
+## Server mit Docker
+
+### Docker Compose
+
+```yaml
+services:
+  aufgaben:
+    image: ghcr.io/gottschalkfelix4-source/aufgaben:latest
+    container_name: aufgaben
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - ALLOW_REGISTRATION=true
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Berlin
+```
+
+```sh
+docker compose up -d
+```
+
+Danach `http://<server>:3000` öffnen. **Das erste angelegte Konto wird Administrator.**
+
+### Unraid
+
+1. Im Unraid-Webinterface unter **Docker → Vorlagen-Repositories** diese Adresse eintragen:
+   `https://github.com/gottschalkfelix4-source/aufgaben`
+2. **Container hinzufügen** → Vorlage **Aufgaben** auswählen.
+3. Port und Datenpfad (Standard: `/mnt/user/appdata/aufgaben`) prüfen und anwenden.
+
+Alternativ die Datei [`unraid/aufgaben.xml`](unraid/aufgaben.xml) nach `/boot/config/plugins/dockerMan/templates-user/` kopieren.
+
+### Einstellungen
+
+| Variable | Standard | Bedeutung |
+|---|---|---|
+| `PORT` | `3000` | Port im Container |
+| `ALLOW_REGISTRATION` | `true` | Neue Konten dürfen sich selbst registrieren (später in der Benutzerverwaltung umstellbar) |
+| `SESSION_DAYS` | `90` | Wie lange eine Anmeldung ohne Nutzung gültig bleibt |
+| `PUID` / `PGID` | `1000` | Benutzer-/Gruppen-ID der Dateien in `/data` (Unraid: `99` / `100`) |
+| `TZ` | `Europe/Berlin` | Zeitzone |
+
+Alle Daten liegen in `/data/aufgaben.db`. Für ein Backup reicht es, diesen Ordner zu sichern.
+
+> Für den Zugriff von außerhalb des Heimnetzes den Server hinter einen Reverse-Proxy mit HTTPS stellen (z. B. Nginx Proxy Manager, Traefik, Caddy).
+
+## Desktop-App
+
+Den Installer `Aufgaben-Setup-x.y.z.exe` gibt es unter [Releases](https://github.com/gottschalkfelix4-source/aufgaben/releases).
+
+Die Desktop-App funktioniert auch ganz ohne Server. Zum Synchronisieren oben links auf das Profil klicken → **Mit Sync-Server verbinden …** und die Server-Adresse eintragen, z. B. `http://192.168.1.10:3000`. Vorhandene lokale Aufgaben werden dabei ins Konto übernommen.
+
+## Entwicklung
+
+Voraussetzung: Node.js 22.13 oder neuer.
+
+```sh
+# Server mit Web-Oberfläche starten (http://localhost:3000)
+cd server
+npm start
+
+# Desktop-App starten
+cd desktop
+npm install
+npm start
+
+# Windows-Installer bauen (Ergebnis in desktop/dist)
+npm run dist
+```
+
+Das App-Icon wird mit `node scripts/make-icon.mjs` erzeugt.
+
+### Eigene Sounds
+
+Audiodateien in `app/sounds/` ablegen und in `app/sounds/sounds.json` eintragen, z. B. `{ "complete": "complete.mp3", "add": "pop.wav" }`. Mögliche Einträge: `complete`, `uncomplete`, `add`, `star`, `remove`, `step`.
+
+### Wie der Sync funktioniert
+
+Jede Liste und Aufgabe trägt einen Änderungszeitstempel. Beim Abgleich schickt das Gerät seinen Stand an den Server, der Server führt ihn mit dem gespeicherten Stand zusammen (die neuere Fassung jedes Eintrags gewinnt) und schickt das Ergebnis zurück. Gelöschte Einträge werden als Grabstein vermerkt, damit sie nicht von einem anderen Gerät zurückkommen. Offline gemachte Änderungen werden beim nächsten Kontakt übertragen.
+
+### API
+
+| Methode | Pfad | Beschreibung |
+|---|---|---|
+| `GET` | `/api/health` | Lebenszeichen |
+| `GET` | `/api/config` | Ob Registrierung offen ist und ob es schon Konten gibt |
+| `POST` | `/api/register` | Konto anlegen → Token |
+| `POST` | `/api/login` | Anmelden → Token |
+| `POST` | `/api/logout` | Abmelden |
+| `GET`/`PATCH` | `/api/me` | Eigenes Konto lesen / Namen ändern |
+| `POST` | `/api/password` | Passwort ändern |
+| `POST` | `/api/sync` | Stand abgleichen |
+| `GET` | `/api/admin/users` | Benutzerliste (Admin) |
+| `PATCH`/`DELETE` | `/api/admin/users/:id` | Admin-Recht, Passwort zurücksetzen, löschen (Admin) |
+| `PATCH` | `/api/admin/settings` | Registrierung öffnen/schließen (Admin) |
+
+Anmeldung über `Authorization: Bearer <token>`.
+
+## Lizenz
+
+[MIT](LICENSE)

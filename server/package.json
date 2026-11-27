@@ -1,0 +1,16 @@
+{
+  "name": "aufgaben-server",
+  "version": "1.0.0",
+  "description": "Sync-Server mit Benutzerkonten und Web-Oberfläche für die Aufgaben-App",
+  "type": "module",
+  "main": "server.js",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js"
+  }
+}

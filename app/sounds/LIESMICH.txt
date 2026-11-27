@@ -1,0 +1,21 @@
+Eigene Sounds
+=============
+
+Lege hier Audiodateien ab (.mp3, .wav, .ogg, .m4a) und trage sie in
+sounds.json ein, um die eingebauten Töne zu ersetzen.
+
+Mögliche Einträge:
+  complete    Aufgabe erledigt
+  uncomplete  Erledigt rückgängig
+  add         Aufgabe / Schritt hinzugefügt
+  star        Als wichtig markiert
+  remove      Gelöscht
+  step        Schritt erledigt
+
+Beispiel sounds.json:
+  {
+    "complete": "complete.mp3",
+    "add": "pop.wav"
+  }
+
+Fehlt ein Eintrag, wird der eingebaute Ton gespielt.

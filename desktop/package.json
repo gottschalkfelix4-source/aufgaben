@@ -1,0 +1,48 @@
+{
+  "name": "aufgaben-desktop",
+  "productName": "Aufgaben",
+  "version": "1.0.0",
+  "description": "Aufgaben – To-do-Listen mit optionaler Synchronisierung",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "prepare-app": "node ../scripts/copy-app.mjs",
+    "start": "npm run prepare-app && electron .",
+    "dist": "npm run prepare-app && electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.aufgaben.desktop",
+    "productName": "Aufgaben",
+    "copyright": "MIT License",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "app/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Aufgaben",
+      "artifactName": "Aufgaben-Setup-${version}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Aufgaben</Name>
+  <Repository>ghcr.io/gottschalkfelix4-source/aufgaben:latest</Repository>
+  <Registry>https://github.com/gottschalkfelix4-source/aufgaben/pkgs/container/aufgaben</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/gottschalkfelix4-source/aufgaben/issues</Support>
+  <Project>https://github.com/gottschalkfelix4-source/aufgaben</Project>
+  <Overview>Aufgaben – To-do-Listen mit Sync-Server, Benutzerkonten und Web-Oberfläche. Die Desktop-App und der Browser synchronisieren sich über diesen Container. Das erste angelegte Konto wird Administrator.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:3000]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/gottschalkfelix4-source/aufgaben/main/unraid/aufgaben.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/gottschalkfelix4-source/aufgaben/main/app/icon.png</Icon>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Web-Port" Target="3000" Default="3000" Mode="tcp" Description="Port für Web-Oberfläche und Sync-API" Type="Port" Display="always" Required="true" Mask="false">3000</Config>
+  <Config Name="Daten" Target="/data" Default="/mnt/user/appdata/aufgaben" Mode="rw" Description="Datenbank mit Konten und Aufgaben" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/aufgaben</Config>
+  <Config Name="Registrierung erlauben" Target="ALLOW_REGISTRATION" Default="true|false" Mode="" Description="Neue Konten dürfen sich selbst registrieren. Kann später in der Benutzerverwaltung umgestellt werden." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Benutzer-ID für die Dateien (Unraid: 99 = nobody)" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Gruppen-ID für die Dateien (Unraid: 100 = users)" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="Zeitzone des Containers" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
+</Container>

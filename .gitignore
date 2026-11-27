@@ -1,0 +1,9 @@
+node_modules/
+desktop/app/
+desktop/dist/
+server/data/
+data/
+.claude/
+*.log
+.DS_Store
+Thumbs.db

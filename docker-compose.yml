@@ -1,0 +1,19 @@
+services:
+  aufgaben:
+    image: ghcr.io/gottschalkfelix4-source/aufgaben:latest
+    # Zum lokalen Bauen statt des fertigen Images:
+    # build: .
+    container_name: aufgaben
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      # Neue Konten dürfen sich selbst registrieren (true/false).
+      # Das erste Konto wird immer angelegt und ist Administrator.
+      - ALLOW_REGISTRATION=true
+      # Benutzer-/Gruppen-ID für die Dateien im Datenordner
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Berlin

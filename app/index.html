@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aufgaben</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="icon" type="image/png" href="icon.png" />
+  <meta name="theme-color" content="#2564cf" />
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- Seitenleiste -->
+    <aside class="sidebar" id="sidebar">
+      <button class="profile" id="profile" title="Konto">
+        <div class="avatar" id="avatar"></div>
+        <div class="profile-text">
+          <div class="profile-name" id="profileName"></div>
+          <div class="profile-sub" id="profileSub"></div>
+        </div>
+      </button>
+      <div class="search">
+        <input id="searchInput" type="text" placeholder="Suchen" autocomplete="off" />
+        <span class="search-icon" data-icon="search"></span>
+      </div>
+      <nav class="nav" id="smartLists"></nav>
+      <div class="nav-divider"></div>
+      <nav class="nav nav-user" id="userLists"></nav>
+      <div class="sidebar-footer">
+        <button class="new-list" id="newListBtn">
+          <span data-icon="plus"></span><span>Neue Liste</span>
+        </button>
+        <button class="icon-btn" id="soundBtn" title="Sounds ein/aus"></button>
+      </div>
+    </aside>
+
+    <!-- Hauptbereich -->
+    <main class="main" id="main">
+      <header class="main-header">
+        <div class="title-wrap">
+          <div class="title-row">
+            <span class="title-icon" id="titleIcon"></span>
+            <h1 id="listTitle" spellcheck="false">Mein Tag</h1>
+            <button class="icon-btn header-more" id="listMenuBtn" title="Listenoptionen" data-icon="dots"></button>
+          </div>
+          <div class="subtitle" id="listSubtitle"></div>
+        </div>
+        <div class="header-actions">
+          <button class="text-btn" id="sortBtn"><span data-icon="sort"></span><span>Sortieren</span></button>
+        </div>
+      </header>
+      <div class="sort-chip hidden" id="sortChip"></div>
+
+      <section class="tasks-scroll" id="tasksScroll">
+        <div class="tasks" id="tasks"></div>
+        <div class="empty hidden" id="emptyState"></div>
+      </section>
+
+      <div class="add-bar" id="addBar">
+        <div class="add-input">
+          <span class="add-plus" data-icon="plus"></span>
+          <span class="add-circle"></span>
+          <input id="addInput" type="text" placeholder="Aufgabe hinzufügen" autocomplete="off" maxlength="255" />
+        </div>
+        <div class="add-tools" id="addTools">
+          <button class="icon-btn" data-add="due" title="Fälligkeitsdatum hinzufügen" data-icon="calendar"></button>
+          <button class="icon-btn" data-add="reminder" title="Erinnerung" data-icon="bell"></button>
+          <button class="icon-btn" data-add="repeat" title="Wiederholen" data-icon="repeat"></button>
+          <span class="add-badge hidden" id="addBadge"></span>
+          <button class="add-submit" id="addSubmit">Hinzufügen</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Detailbereich -->
+    <aside class="detail" id="detail"></aside>
+  </div>
+
+  <div class="ctx hidden" id="ctx"></div>
+  <div class="modal-back hidden" id="modal"></div>
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="icons.js"></script>
+  <script src="sounds.js"></script>
+  <script src="confetti.js"></script>
+  <script src="sync.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
