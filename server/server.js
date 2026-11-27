@@ -175,6 +175,17 @@ function mergeDocs(a, b) {
 }
 
 /* ---------------------------------------------------------
+   Live-Benachrichtigungen (Server-Sent Events)
+   --------------------------------------------------------- */
+const streams = new Map(); // userId -> Set<res>
+function notify(userId, rev) {
+  const set = streams.get(userId);
+  if (!set) return;
+  const msg = `data: ${JSON.stringify({ rev })}\n\n`;
+  for (const res of set) res.write(msg);
+}
+
+/* ---------------------------------------------------------
    HTTP-Hilfen
    --------------------------------------------------------- */
 const MIME = {
@@ -308,9 +319,33 @@ async function handleApi(req, res, url) {
     const stored = row ? sanitizeDoc(JSON.parse(row.data)) : emptyDoc();
     const merged = mergeDocs(stored, incoming);
     const json = JSON.stringify(merged);
-    if (!row || json !== row.data) q.upsertDoc.run(user.id, json, Date.now());
+    const changed = !row || json !== row.data;
+    if (changed) q.upsertDoc.run(user.id, json, Date.now());
     const rev = q.getDoc.get(user.id).rev;
+    if (changed) notify(user.id, rev);
     return send(res, 200, { ...merged, rev, serverTime: Date.now() });
+  }
+
+  // Live-Kanal: meldet jede gespeicherte Änderung sofort an alle Geräte des Kontos
+  if (p === '/api/events' && m === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no', // Reverse-Proxys sollen nicht puffern
+    });
+    const row = q.getDoc.get(user.id);
+    res.write(`retry: 3000\ndata: ${JSON.stringify({ rev: row?.rev || 0 })}\n\n`);
+    let set = streams.get(user.id);
+    if (!set) streams.set(user.id, set = new Set());
+    set.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+    req.on('close', () => {
+      clearInterval(ping);
+      set.delete(res);
+      if (!set.size) streams.delete(user.id);
+    });
+    return;
   }
 
   // Verwaltung (nur Admins)

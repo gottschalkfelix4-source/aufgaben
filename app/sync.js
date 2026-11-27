@@ -64,6 +64,7 @@ const Sync = (() => {
     try {
       const doc = hooks.getDoc();
       const merged = await api('/api/sync', { method: 'POST', body: doc });
+      lastRev = Math.max(lastRev, merged.rev || 0);
       hooks.applyDoc(merged);
       lastSync = Date.now();
       setStatus('ok');
@@ -78,16 +79,56 @@ const Sync = (() => {
     }
   }
 
-  function schedule(delay = 800) {
+  // Jede Änderung (erstellen, ändern, abhaken, löschen) wird kurz gesammelt
+  // und dann sofort hochgeladen.
+  function schedule(delay = 400) {
     if (!auth) return;
     clearTimeout(timer);
     timer = setTimeout(syncNow, delay);
   }
 
-  // Regelmäßig abgleichen, damit Änderungen anderer Geräte ankommen
-  setInterval(() => { if (auth && document.visibilityState === 'visible') syncNow(); }, 15000);
+  // Live-Kanal: Der Server meldet Änderungen anderer Geräte sofort,
+  // dann wird direkt nachgeladen. Bricht die Verbindung ab, wird neu verbunden.
+  let lastRev = 0;
+  let listening = false;
+  async function listen() {
+    if (listening) return;
+    listening = true;
+    while (auth) {
+      try {
+        const res = await fetch(base() + '/api/events', { headers: { Authorization: 'Bearer ' + auth.token }, cache: 'no-store' });
+        if (res.status === 401) { schedule(0); break; }
+        if (!res.ok || !res.body) throw new Error('kein Live-Kanal');
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, i); buf = buf.slice(i + 2);
+            const line = block.split('\n').find(l => l.startsWith('data:'));
+            if (!line) continue;
+            try {
+              const { rev } = JSON.parse(line.slice(5));
+              if (rev > lastRev) schedule(50);
+            } catch { /* ungültige Nachricht ignorieren */ }
+          }
+        }
+      } catch { /* offline – gleich neu versuchen */ }
+      if (status !== 'syncing' && auth) setStatus(navigator.onLine ? status : 'offline');
+      await new Promise(r => setTimeout(r, 3000));
+    }
+    listening = false;
+  }
+
+  // Sicherheitsnetz, falls der Live-Kanal hängt (z. B. hinter einem Proxy)
+  setInterval(() => { if (auth && document.visibilityState === 'visible') syncNow(); }, 60000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') schedule(100); });
   window.addEventListener('online', () => schedule(100));
+  if (auth) setTimeout(listen, 500);
 
   return {
     isDesktop,

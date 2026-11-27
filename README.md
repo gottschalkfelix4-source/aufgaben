@@ -54,12 +54,17 @@ Danach `http://<server>:3000` öffnen. **Das erste angelegte Konto wird Administ
 
 ### Unraid
 
-1. Im Unraid-Webinterface unter **Docker → Vorlagen-Repositories** diese Adresse eintragen:
-   `https://github.com/gottschalkfelix4-source/aufgaben`
-2. **Container hinzufügen** → Vorlage **Aufgaben** auswählen.
-3. Port und Datenpfad (Standard: `/mnt/user/appdata/aufgaben`) prüfen und anwenden.
+**1. Template hinzufügen:** Im Unraid-Webinterface oben rechts das Terminal-Symbol (**>_**) öffnen und diesen Befehl einfügen:
 
-Alternativ die Datei [`unraid/aufgaben.xml`](unraid/aufgaben.xml) nach `/boot/config/plugins/dockerMan/templates-user/` kopieren.
+```sh
+mkdir -p /boot/config/plugins/dockerMan/templates-user && wget -qO /boot/config/plugins/dockerMan/templates-user/my-Aufgaben.xml https://raw.githubusercontent.com/gottschalkfelix4-source/aufgaben/main/unraid/aufgaben.xml && echo "Template Aufgaben hinzugefügt"
+```
+
+**2. Container anlegen:** **Docker → Container hinzufügen** → bei **Template** unter *Benutzer-Templates* **Aufgaben** auswählen.
+
+**3. Anwenden:** Port (Standard `3000`) und Datenpfad (Standard `/mnt/user/appdata/aufgaben`) prüfen und auf **Anwenden** klicken. Danach über das Container-Symbol → **WebUI** öffnen und das erste Konto anlegen – es wird Administrator.
+
+> Ein Update holt Unraid wie gewohnt über **Docker → Nach Updates suchen**. Den Befehl aus Schritt 1 erneut auszuführen aktualisiert nur das Template.
 
 ### Einstellungen
 
@@ -107,6 +112,8 @@ Audiodateien in `app/sounds/` ablegen und in `app/sounds/sounds.json` eintragen,
 
 ### Wie der Sync funktioniert
 
+Jede Änderung (Aufgabe erstellen, ändern, abhaken, löschen) wird sofort hochgeladen. Über einen Live-Kanal (`/api/events`) meldet der Server sie direkt an alle anderen angemeldeten Geräte, die dann nachladen – in der Regel innerhalb einer Sekunde. Hinter einem Reverse-Proxy sollte dafür das Puffern für diesen Pfad aus sein (Nginx beachtet den Header `X-Accel-Buffering: no` automatisch).
+
 Jede Liste und Aufgabe trägt einen Änderungszeitstempel. Beim Abgleich schickt das Gerät seinen Stand an den Server, der Server führt ihn mit dem gespeicherten Stand zusammen (die neuere Fassung jedes Eintrags gewinnt) und schickt das Ergebnis zurück. Gelöschte Einträge werden als Grabstein vermerkt, damit sie nicht von einem anderen Gerät zurückkommen. Offline gemachte Änderungen werden beim nächsten Kontakt übertragen.
 
 ### API
@@ -121,6 +128,7 @@ Jede Liste und Aufgabe trägt einen Änderungszeitstempel. Beim Abgleich schickt
 | `GET`/`PATCH` | `/api/me` | Eigenes Konto lesen / Namen ändern |
 | `POST` | `/api/password` | Passwort ändern |
 | `POST` | `/api/sync` | Stand abgleichen |
+| `GET` | `/api/events` | Live-Kanal (Server-Sent Events), meldet neue Stände |
 | `GET` | `/api/admin/users` | Benutzerliste (Admin) |
 | `PATCH`/`DELETE` | `/api/admin/users/:id` | Admin-Recht, Passwort zurücksetzen, löschen (Admin) |
 | `PATCH` | `/api/admin/settings` | Registrierung öffnen/schließen (Admin) |
