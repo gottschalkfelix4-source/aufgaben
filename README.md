@@ -16,7 +16,9 @@
 - **Bedienung:** Rechtsklick-Menüs, Drag & Drop, Sortieren, Suche, Tastenkürzel (`Strg+N`, `Strg+F`, `Entf`)
 - **Designs:** 12 Farben und Verläufe pro Liste
 - **Sounds und Konfetti:** eigener Abhak-Sound und eine kleine Konfetti-Tüte beim Erledigen
-- **Sync:** Desktop-App und Browser gleichen sich über den eigenen Server ab, auch mit mehreren Geräten
+- **Sync:** Desktop-App, Browser und iPhone gleichen sich sofort über den eigenen Server ab
+- **iPhone-App (PWA):** zum Home-Bildschirm hinzufügen, eigene Handy-Ansicht, funktioniert offline
+- **Push-Erinnerungen:** Erinnerungen kommen als Benachrichtigung aufs Handy, auch wenn die App geschlossen ist
 - **Konten:** Registrierung, Anmeldung, Passwort ändern, Benutzerverwaltung für Admins
 
 ## Aufbau
@@ -24,7 +26,7 @@
 | Ordner | Inhalt |
 |---|---|
 | `app/` | Oberfläche (HTML, CSS, JavaScript) – wird von Desktop-App und Server gemeinsam genutzt |
-| `server/` | Sync-Server mit Konten, API und Web-Oberfläche (Node.js, ohne Zusatzpakete, SQLite eingebaut) |
+| `server/` | Sync-Server mit Konten, API, Push und Web-Oberfläche (Node.js mit eingebautem SQLite) |
 | `desktop/` | Desktop-App (Electron) mit Windows-Installer |
 | `unraid/` | Unraid-Template |
 
@@ -76,12 +78,34 @@ mkdir -p /boot/config/plugins/dockerMan/templates-user && wget -qO /boot/config/
 | `PORT` | `3000` | Port im Container |
 | `ALLOW_REGISTRATION` | `true` | Neue Konten dürfen sich selbst registrieren (später in der Benutzerverwaltung umstellbar) |
 | `SESSION_DAYS` | `90` | Wie lange eine Anmeldung ohne Nutzung gültig bleibt |
+| `VAPID_SUBJECT` | Projektseite | Kontaktangabe für Push-Dienste (`mailto:…` oder `https://…`) |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | automatisch | Eigene Push-Schlüssel (optional) |
 | `PUID` / `PGID` | `1000` | Benutzer-/Gruppen-ID der Dateien in `/data` (Unraid: `99` / `100`) |
 | `TZ` | `Europe/Berlin` | Zeitzone |
 
 Alle Daten liegen in `/data/aufgaben.db`. Für ein Backup reicht es, diesen Ordner zu sichern.
 
 > Für den Zugriff von außerhalb des Heimnetzes den Server hinter einen Reverse-Proxy mit HTTPS stellen (z. B. Nginx Proxy Manager, Traefik, Caddy).
+
+## iPhone (Web-App mit Push)
+
+Aufgaben lässt sich auf dem iPhone wie eine App installieren und schickt Erinnerungen als Push-Benachrichtigung – auch wenn die App geschlossen ist.
+
+**Voraussetzungen**
+
+- iOS bzw. iPadOS **16.4 oder neuer**
+- Der Server ist über **HTTPS mit gültigem Zertifikat** erreichbar (z. B. `https://aufgaben.example.de` über Nginx Proxy Manager, Traefik, Caddy oder einen Cloudflare-Tunnel). Über `http://` oder eine IP-Adresse erlaubt iOS weder die Installation mit Push noch Benachrichtigungen.
+
+**Einrichten**
+
+1. Die HTTPS-Adresse des Servers in **Safari** öffnen.
+2. Unten auf **Teilen** tippen → **Zum Home-Bildschirm** → **Hinzufügen**.
+3. Aufgaben **vom Home-Bildschirm** starten und anmelden.
+4. Oben links auf das Profil tippen → **Benachrichtigungen einschalten** → erlauben. Zur Kontrolle kommt sofort eine Test-Benachrichtigung.
+
+Ab dann schickt der Server jede Erinnerung pünktlich aufs iPhone. Ein Tippen auf die Benachrichtigung öffnet direkt die Aufgabe. Das funktioniert genauso auf Android und in Desktop-Browsern (Chrome, Edge, Firefox, Safari).
+
+> Die Schlüssel für Push (VAPID) erzeugt der Server beim ersten Start selbst und speichert sie in der Datenbank. Wer sie fest vorgeben möchte, setzt `VAPID_PUBLIC_KEY` und `VAPID_PRIVATE_KEY`.
 
 ## Desktop-App
 
@@ -96,6 +120,7 @@ Voraussetzung: Node.js 22.13 oder neuer.
 ```sh
 # Server mit Web-Oberfläche starten (http://localhost:3000)
 cd server
+npm install
 npm start
 
 # Desktop-App starten
@@ -132,6 +157,10 @@ Jede Liste und Aufgabe trägt einen Änderungszeitstempel. Beim Abgleich schickt
 | `POST` | `/api/password` | Passwort ändern |
 | `POST` | `/api/sync` | Stand abgleichen |
 | `GET` | `/api/events` | Live-Kanal (Server-Sent Events), meldet neue Stände |
+| `GET` | `/api/push/key` | Öffentlicher Push-Schlüssel |
+| `POST` | `/api/push/subscribe` | Gerät für Push anmelden |
+| `POST` | `/api/push/unsubscribe` | Gerät abmelden |
+| `POST` | `/api/push/test` | Test-Benachrichtigung an alle eigenen Geräte |
 | `GET` | `/api/admin/users` | Benutzerliste (Admin) |
 | `PATCH`/`DELETE` | `/api/admin/users/:id` | Admin-Recht, Passwort zurücksetzen, löschen (Admin) |
 | `PATCH` | `/api/admin/settings` | Registrierung öffnen/schließen (Admin) |

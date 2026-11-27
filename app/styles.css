@@ -312,3 +312,91 @@ body.locked .app { filter: blur(6px); pointer-events: none; }
 .ut-row > span:nth-child(2) { font-size: 12px; color: var(--text-2); }
 .ut-actions { display: flex; justify-content: flex-end; gap: 2px; }
 .ut-actions .ic { width: 16px; height: 16px; }
+
+/* =========================================================
+   iPhone / Handy
+   ========================================================= */
+.back-btn { display: none; color: var(--list-fg); margin-left: -8px; }
+.back-btn .ic { width: 24px; height: 24px; }
+.install-steps { margin: 0 0 16px; padding-left: 20px; line-height: 1.6; color: var(--text); }
+.install-steps .share-ic { display: inline-block; vertical-align: -4px; color: var(--accent); }
+.install-steps .share-ic .ic { width: 18px; height: 18px; }
+.hint-small { font-size: 12px; margin-bottom: 18px !important; }
+button, [data-task], [data-nav] { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+
+@media (pointer: coarse) {
+  .step .icon-btn { opacity: 1; }
+  .task:hover { background: var(--surface); }
+  .task.selected { background: var(--selected); }
+}
+
+@media (max-width: 700px) {
+  html, body { height: 100%; overscroll-behavior: none; }
+  body { -webkit-text-size-adjust: 100%; }
+  /* Eingabefelder mit 16px, sonst zoomt iOS beim Antippen hinein */
+  input, textarea, .field input, .search input { font-size: 16px !important; }
+
+  .app { display: block; height: 100dvh; position: relative; overflow: hidden; }
+  .sidebar, .main { position: absolute; inset: 0; transition: transform .28s cubic-bezier(.2,.8,.2,1), visibility .28s; }
+  .sidebar { border-right: 0; background: #fff; padding-top: env(safe-area-inset-top); z-index: 1; }
+  .main { z-index: 2; }
+  body[data-mview="lists"] .main { transform: translateX(100%); visibility: hidden; }
+  body[data-mview="tasks"] .sidebar { transform: translateX(-25%); visibility: hidden; }
+
+  /* Listenübersicht */
+  .profile { padding: 14px 16px 8px; }
+  .avatar { width: 40px; height: 40px; font-size: 17px; }
+  .search { margin: 4px 16px 8px; }
+  .search input { height: 38px; border-radius: 10px; background: #f3f2f1; border: 0; }
+  .nav-item { height: 50px; padding-left: 20px; font-size: 16px; }
+  .nav-item.active { background: transparent; font-weight: 400; }
+  .nav-item.active::before { display: none; }
+  .nav-item .ic { width: 22px; height: 22px; }
+  .nav-item .nav-count { font-size: 14px; }
+  .sidebar-footer { padding-bottom: env(safe-area-inset-bottom); }
+  .new-list { height: 54px; font-size: 16px; padding-left: 20px; }
+
+  /* Aufgaben */
+  .main-header { padding: calc(10px + env(safe-area-inset-top)) 16px 6px; }
+  .back-btn { display: grid; }
+  h1 { font-size: 28px; }
+  .title-icon.show { display: none; }
+  .text-btn span:last-child { display: none; }
+  .sort-chip { margin: 0 16px 6px auto; }
+  .tasks-scroll { padding: 0 12px 12px; }
+  .task { min-height: 56px; border-radius: 8px; }
+  .tasks { gap: 4px; }
+  .check { width: 46px; height: 50px; }
+  .circle { width: 22px; height: 22px; }
+  .circle .ic { width: 14px; height: 14px; }
+  .task-title { font-size: 16px; white-space: normal; }
+  .star-btn { width: 44px; height: 44px; }
+  .star-btn .ic { width: 22px; height: 22px; }
+  .add-bar { margin: 0 12px calc(12px + env(safe-area-inset-bottom)); border-radius: 10px; }
+  .add-input { height: 54px; }
+  .add-tools { border-radius: 0 0 10px 10px; height: 48px; }
+  .add-tools .icon-btn { width: 40px; height: 40px; }
+
+  /* Details als eigene Seite */
+  .detail, .detail.open { position: absolute; inset: 0; z-index: 3; width: 100% !important; border: 0; box-shadow: none;
+    transition: transform .28s cubic-bezier(.2,.8,.2,1); transform: translateX(100%); background: #f3f2f1; }
+  .detail.open { transform: none; }
+  .detail-inner { width: 100%; }
+  .detail-scroll { padding: calc(12px + env(safe-area-inset-top)) 12px 8px; }
+  .d-card { border-radius: 10px; }
+  .d-title textarea { font-size: 20px; }
+  .d-row { min-height: 54px; font-size: 16px; }
+  .detail-footer { height: auto; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); background: #f3f2f1; }
+  .detail-footer .icon-btn { width: 44px; height: 44px; }
+  .detail-footer [data-dact="close"] .ic { transform: rotate(180deg); }
+
+  /* Menüs und Dialoge */
+  .ctx { min-width: 260px; max-width: calc(100vw - 16px); border-radius: 12px; }
+  .ctx-item { height: 46px; font-size: 16px; }
+  .modal { border-radius: 14px; padding: 20px; }
+  .modal.wide { width: 100%; }
+  .ut-head, .ut-row { grid-template-columns: 1.4fr 1fr 44px 72px; font-size: 13px; }
+  .auth-screen { padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); align-items: start; }
+  .auth-card { padding: 24px 20px 20px; border-radius: 14px; margin-top: 4vh; }
+  .toast { bottom: calc(16px + env(safe-area-inset-bottom)); max-width: calc(100vw - 32px); }
+}

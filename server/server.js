@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import webpush from 'web-push';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -56,6 +57,23 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS push_subs (
+    endpoint TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    client TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS reminders (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    sent INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, task_id, at)
+  );
+  CREATE INDEX IF NOT EXISTS reminders_due ON reminders (sent, at);
 `);
 
 const q = {
@@ -81,6 +99,19 @@ const q = {
   getDoc: db.prepare('SELECT * FROM docs WHERE user_id = ?'),
   upsertDoc: db.prepare(`INSERT INTO docs (user_id, data, rev, updated_at) VALUES (?, ?, 1, ?)
     ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, rev = docs.rev + 1, updated_at = excluded.updated_at`),
+  upsertSub: db.prepare(`INSERT INTO push_subs (endpoint, user_id, p256dh, auth, client, created_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, client = excluded.client`),
+  deleteSub: db.prepare('DELETE FROM push_subs WHERE endpoint = ?'),
+  deleteUserSub: db.prepare('DELETE FROM push_subs WHERE endpoint = ? AND user_id = ?'),
+  subsByUser: db.prepare('SELECT * FROM push_subs WHERE user_id = ?'),
+  subCount: db.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?'),
+  insertReminder: db.prepare('INSERT OR IGNORE INTO reminders (user_id, task_id, at, title, sent) VALUES (?, ?, ?, ?, ?)'),
+  updateReminderTitle: db.prepare('UPDATE reminders SET title = ? WHERE user_id = ? AND task_id = ? AND at = ?'),
+  pendingByUser: db.prepare('SELECT task_id, at FROM reminders WHERE user_id = ? AND sent = 0'),
+  deleteReminder: db.prepare('DELETE FROM reminders WHERE user_id = ? AND task_id = ? AND at = ?'),
+  dueReminders: db.prepare('SELECT * FROM reminders WHERE sent = 0 AND at <= ? ORDER BY at LIMIT 200'),
+  markSent: db.prepare('UPDATE reminders SET sent = 1 WHERE user_id = ? AND task_id = ? AND at = ?'),
+  purgeReminders: db.prepare('DELETE FROM reminders WHERE at < ?'),
   getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
   setSetting: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
 };
@@ -175,6 +206,84 @@ function mergeDocs(a, b) {
 }
 
 /* ---------------------------------------------------------
+   Web Push (Erinnerungen aufs Handy, auch bei geschlossener App)
+   --------------------------------------------------------- */
+// Schlüsselpaar einmalig erzeugen und speichern (oder per Umgebungsvariable vorgeben)
+let vapid = {
+  publicKey: process.env.VAPID_PUBLIC_KEY || q.getSetting.get('vapid_public')?.value,
+  privateKey: process.env.VAPID_PRIVATE_KEY || q.getSetting.get('vapid_private')?.value,
+};
+if (!vapid.publicKey || !vapid.privateKey) {
+  vapid = webpush.generateVAPIDKeys();
+  q.setSetting.run('vapid_public', vapid.publicKey);
+  q.setSetting.run('vapid_private', vapid.privateKey);
+}
+// Apple verlangt eine gültige Kontaktangabe (mailto: oder https:)
+const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'https://github.com/gottschalkfelix4-source/aufgaben';
+webpush.setVapidDetails(VAPID_SUBJECT, vapid.publicKey, vapid.privateKey);
+
+async function pushToUser(userId, payload) {
+  const subs = q.subsByUser.all(userId);
+  let ok = 0;
+  await Promise.all(subs.map(async s => {
+    try {
+      await webpush.sendNotification(
+        { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+        JSON.stringify(payload),
+        { TTL: 6 * 3600, urgency: 'high', topic: payload.tag ? String(payload.tag).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : undefined },
+      );
+      ok++;
+    } catch (e) {
+      // Abgelaufene oder abgemeldete Abos entfernen
+      if (e.statusCode === 404 || e.statusCode === 410) q.deleteSub.run(s.endpoint);
+      else console.warn('Push fehlgeschlagen:', e.statusCode || '', e.body || e.message);
+    }
+  }));
+  return { sent: ok, total: subs.length };
+}
+
+// Erinnerungen aus dem Aufgabenstand eines Kontos übernehmen
+function indexReminders(userId, doc) {
+  const now = Date.now();
+  const wanted = new Map();
+  for (const t of doc.tasks) {
+    const at = Number(t.reminderAt);
+    if (!at || t.done || at < now - 3600000) continue;
+    wanted.set(`${t.id}|${at}`, { id: t.id, at, title: String(t.title || 'Aufgabe').slice(0, 200), fired: !!t.reminderFired });
+  }
+  for (const r of q.pendingByUser.all(userId)) {
+    if (!wanted.has(`${r.task_id}|${r.at}`)) q.deleteReminder.run(userId, r.task_id, r.at);
+  }
+  for (const w of wanted.values()) {
+    // Hat ein geöffnetes Gerät die Erinnerung schon angezeigt, nicht noch einmal pushen
+    q.insertReminder.run(userId, w.id, w.at, w.title, w.fired ? 1 : 0);
+    q.updateReminderTitle.run(w.title, userId, w.id, w.at);
+  }
+}
+
+let checking = false;
+async function sendDueReminders() {
+  if (checking) return;
+  checking = true;
+  try {
+    const now = Date.now();
+    for (const r of q.dueReminders.all(now)) {
+      q.markSent.run(r.user_id, r.task_id, r.at);
+      if (now - r.at > 6 * 3600000) continue; // zu alt, z. B. nach langer Ausfallzeit
+      await pushToUser(r.user_id, {
+        title: 'Erinnerung', body: r.title, tag: 'rem-' + r.task_id, taskId: r.task_id, url: '/?task=' + encodeURIComponent(r.task_id),
+      });
+    }
+  } catch (e) {
+    console.error('Erinnerungen:', e);
+  } finally {
+    checking = false;
+  }
+}
+setInterval(sendDueReminders, 15000).unref();
+setInterval(() => q.purgeReminders.run(Date.now() - 30 * 86400000), 24 * 3600 * 1000).unref();
+
+/* ---------------------------------------------------------
    Live-Benachrichtigungen (Server-Sent Events)
    --------------------------------------------------------- */
 const streams = new Map(); // userId -> Set<res>
@@ -194,6 +303,8 @@ const MIME = {
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.txt': 'text/plain; charset=utf-8',
   '.webmanifest': 'application/manifest+json',
 };
+// Der Service Worker darf nie aus einem Cache kommen, sonst kommen Updates nicht an
+const NO_CACHE = new Set(['/sw.js', '/manifest.webmanifest', '/index.html']);
 
 function send(res, status, body, headers = {}) {
   const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -322,8 +433,31 @@ async function handleApi(req, res, url) {
     const changed = !row || json !== row.data;
     if (changed) q.upsertDoc.run(user.id, json, Date.now());
     const rev = q.getDoc.get(user.id).rev;
-    if (changed) notify(user.id, rev);
+    if (changed) { notify(user.id, rev); indexReminders(user.id, merged); }
     return send(res, 200, { ...merged, rev, serverTime: Date.now() });
+  }
+
+  // Web Push
+  if (p === '/api/push/key' && m === 'GET') {
+    return send(res, 200, { publicKey: vapid.publicKey, subscriptions: q.subCount.get(user.id).n });
+  }
+  if (p === '/api/push/subscribe' && m === 'POST') {
+    const body = await readJson(req);
+    const s = body.subscription || {};
+    if (typeof s.endpoint !== 'string' || !/^https:\/\//.test(s.endpoint) || s.endpoint.length > 1000
+      || typeof s.keys?.p256dh !== 'string' || typeof s.keys?.auth !== 'string') return fail(res, 400, 'Ungültiges Push-Abo.');
+    q.upsertSub.run(s.endpoint, user.id, s.keys.p256dh, s.keys.auth, String(req.headers['user-agent'] || '').slice(0, 200), Date.now());
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/unsubscribe' && m === 'POST') {
+    const body = await readJson(req);
+    if (typeof body.endpoint === 'string') q.deleteUserSub.run(body.endpoint, user.id);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/test' && m === 'POST') {
+    const r = await pushToUser(user.id, { title: 'Aufgaben', body: 'Benachrichtigungen funktionieren 🎉', tag: 'test' });
+    if (!r.total) return fail(res, 400, 'Auf diesem Konto sind keine Geräte für Benachrichtigungen angemeldet.');
+    return send(res, 200, r);
   }
 
   // Live-Kanal: meldet jede gespeicherte Änderung sofort an alle Geräte des Kontos
@@ -410,10 +544,19 @@ function serveStatic(req, res, url) {
     const headers = {
       'Content-Type': type,
       'Content-Length': st.size,
-      'Cache-Control': file.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+      // Code immer neu prüfen (Updates sofort), Bilder und Töne eine Stunde zwischenspeichern
+      'Cache-Control': NO_CACHE.has(rel) || /\.(html|js|css|json|webmanifest)$/.test(file) ? 'no-cache' : 'public, max-age=3600',
+      'Last-Modified': st.mtime.toUTCString(),
+      ...(rel === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}),
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
     };
+    const since = Date.parse(req.headers['if-modified-since'] || '');
+    if (since && Math.floor(st.mtimeMs / 1000) * 1000 <= since) {
+      delete headers['Content-Length'];
+      res.writeHead(304, headers);
+      return res.end();
+    }
     if (req.method === 'HEAD') { res.writeHead(200, headers); return res.end(); }
     res.writeHead(200, headers);
     fs.createReadStream(file).pipe(res);

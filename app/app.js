@@ -135,6 +135,11 @@ function stampChanges() {
   let changed = false;
   for (const x of [...state.lists, ...state.tasks]) {
     seen.add(x.id);
+    // Erinnerung als absoluter Zeitpunkt, damit der Server pünktlich pushen kann
+    if ('reminder' in x) {
+      const at = x.reminder ? new Date(x.reminder).getTime() || null : null;
+      if (x.reminderAt !== at) x.reminderAt = at;
+    }
     const sig = itemSig(x);
     if (snap.get(x.id) !== sig) { x.updatedAt = now; snap.set(x.id, sig); changed = true; }
   }
@@ -633,8 +638,15 @@ function selectList(id) {
   searchQuery = '';
   $('#searchInput').value = '';
   openTaskId = null;
+  setMobileView('tasks');
   render();
 }
+
+/* Handy-Ansicht: Listen → Aufgaben → Details, jeweils bildschirmfüllend */
+const mobileMQ = window.matchMedia('(max-width: 700px)');
+const isTouch = window.matchMedia('(pointer: coarse)').matches;
+function setMobileView(v) { document.body.dataset.mview = v; }
+setMobileView('lists');
 
 function openTask(id) {
   openTaskId = openTaskId === id ? null : id;
@@ -673,6 +685,17 @@ ctxEl.addEventListener('click', e => {
 document.addEventListener('mousedown', e => { if (!ctxEl.contains(e.target)) hideMenu(); });
 
 function pickNative(type, initial, x, y, cb) {
+  if (isTouch) {
+    // Auf Touch-Geräten ein sichtbares Feld im Dialog – das öffnet die System-Auswahl zuverlässig
+    modalEl.innerHTML = `<form class="modal"><h2>${type === 'date' ? 'Datum auswählen' : 'Datum und Uhrzeit'}</h2>
+      <label class="field"><input type="${type}" name="v" value="${esc(initial || '')}" required /></label>
+      <div class="modal-actions"><button type="button" class="btn" data-m="cancel">Abbrechen</button><button type="submit" class="btn accent">Speichern</button></div></form>`;
+    modalEl.classList.remove('hidden');
+    const form = $('form', modalEl);
+    modalEl.onclick = e => { if (e.target === modalEl || e.target.dataset.m === 'cancel') modalEl.classList.add('hidden'); };
+    form.onsubmit = e => { e.preventDefault(); const v = form.v.value; modalEl.classList.add('hidden'); if (v) cb(v); };
+    return;
+  }
   const inp = document.createElement('input');
   inp.type = type;
   if (initial) inp.value = initial;
@@ -1077,7 +1100,7 @@ function checkReminders() {
       t.reminderFired = true; changed = true;
       Sound.play('complete');
       toast(`Erinnerung: ${t.title}`, 'Öffnen', () => { openTaskId = t.id; renderMain(); renderDetail(); });
-      if ('Notification' in window && Notification.permission === 'granted') new Notification('Erinnerung', { body: t.title });
+      Push.notify('Erinnerung', t.title, 'rem-' + t.id);
     }
   });
   if (changed) render();
@@ -1112,12 +1135,23 @@ function renderProfile() {
   sub.title = Sync.lastError || '';
 }
 
-function accountMenu(x, y) {
+async function accountMenu(x, y) {
   const u = Sync.user;
   const items = [];
+  const push = await Push.state();
   if (u) {
     items.push({ title: `${u.displayName} (@${u.username})` });
     items.push({ label: 'Jetzt synchronisieren', icon: 'repeat', action: () => Sync.syncNow() });
+    if (push === 'on') {
+      items.push({ label: 'Test-Benachrichtigung senden', icon: 'bell', action: () => Push.test().then(() => toast('Test-Benachrichtigung verschickt')).catch(e => toast(e.message)) });
+      items.push({ label: 'Benachrichtigungen ausschalten', icon: 'bell', action: () => Push.disable().then(() => toast('Benachrichtigungen ausgeschaltet')) });
+    } else if (push === 'off') {
+      items.push({ label: 'Benachrichtigungen einschalten', icon: 'bell', action: enablePush });
+    } else if (push === 'needs-install') {
+      items.push({ label: 'Benachrichtigungen einschalten', icon: 'bell', action: installHint });
+    } else if (push === 'denied') {
+      items.push({ label: 'Benachrichtigungen blockiert', icon: 'bell', action: () => toast('Benachrichtigungen sind in den Einstellungen blockiert.') });
+    }
     items.push({ label: 'Namen ändern', icon: 'edit', action: changeNameDialog });
     items.push({ label: 'Passwort ändern', icon: 'edit', action: changePasswordDialog });
     if (u.isAdmin) items.push({ label: 'Benutzerverwaltung', icon: 'person', action: adminDialog });
@@ -1138,8 +1172,29 @@ function logoutFlow() {
       ? 'Die Aufgaben bleiben auf diesem Gerät gespeichert, werden aber nicht mehr synchronisiert.'
       : 'Du wirst in diesem Browser abgemeldet. Deine Aufgaben bleiben auf dem Server gespeichert.',
     ok: 'Abmelden',
-    onOk: async () => { await Sync.logout(); location.reload(); },
+    onOk: async () => { await Push.beforeLogout(); await Sync.logout(); location.reload(); },
   });
+}
+
+function enablePush() {
+  // Direkt im Tippen ausführen – iOS fragt nur dann nach der Erlaubnis
+  Push.enable()
+    .then(() => { toast('Benachrichtigungen sind eingeschaltet'); return Push.test(); })
+    .catch(e => toast(e.message));
+}
+
+function installHint() {
+  modalEl.innerHTML = `<div class="modal"><h2>Zum Home-Bildschirm hinzufügen</h2>
+    <p>Auf dem iPhone kommen Erinnerungen nur an, wenn Aufgaben als App auf dem Home-Bildschirm liegt:</p>
+    <ol class="install-steps">
+      <li>Unten auf <b>Teilen</b> <span class="share-ic">${icon('share')}</span> tippen</li>
+      <li><b>Zum Home-Bildschirm</b> wählen und <b>Hinzufügen</b> tippen</li>
+      <li>Aufgaben vom Home-Bildschirm öffnen, anmelden und hier <b>Benachrichtigungen einschalten</b></li>
+    </ol>
+    <p class="hint-small">Benötigt iOS 16.4 oder neuer und eine HTTPS-Adresse.</p>
+    <div class="modal-actions"><button class="btn accent" data-m="cancel">Verstanden</button></div></div>`;
+  modalEl.classList.remove('hidden');
+  modalEl.onclick = e => { if (e.target === modalEl || e.target.dataset.m === 'cancel') modalEl.classList.add('hidden'); };
 }
 
 function showAuthScreen() {
@@ -1311,6 +1366,58 @@ async function adminDialog() {
   };
 }
 
+$('#backBtn').addEventListener('click', () => {
+  openTaskId = null;
+  renderDetail();
+  setMobileView('lists');
+  renderSidebar();
+});
+// Suche auf dem Handy: Treffer in der Aufgaben-Ansicht zeigen
+$('#searchInput').addEventListener('input', () => { if (searchQuery) setMobileView('tasks'); });
+
+/* Langes Drücken öffnet auf Touch-Geräten das Kontextmenü */
+function longPress(container, selector, handler) {
+  let timer = null, fired = false, sx = 0, sy = 0;
+  container.addEventListener('touchstart', e => {
+    const el = e.target.closest(selector);
+    if (!el || e.touches.length !== 1) return;
+    fired = false;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    timer = setTimeout(() => {
+      fired = true;
+      if (navigator.vibrate) navigator.vibrate(10);
+      handler(el, sx, sy);
+    }, 480);
+  }, { passive: true });
+  const cancel = () => clearTimeout(timer);
+  container.addEventListener('touchmove', e => {
+    const t = e.touches[0];
+    if (Math.abs(t.clientX - sx) > 8 || Math.abs(t.clientY - sy) > 8) cancel();
+  }, { passive: true });
+  container.addEventListener('touchend', e => { cancel(); if (fired) { e.preventDefault(); fired = false; } });
+  container.addEventListener('touchcancel', cancel);
+}
+longPress(tasksEl, '[data-task]', (el, x, y) => taskMenu(x, y, taskById(el.dataset.task)));
+longPress($('#sidebar'), '[data-nav]', (el, x, y) => listMenu(x, y, el.dataset.nav));
+// iOS liefert beim langen Drücken zusätzlich ein contextmenu-Ereignis – das eigene Menü reicht
+if (isTouch) document.addEventListener('contextmenu', e => { if (e.target.closest('[data-task],[data-nav]')) e.preventDefault(); }, true);
+
+/* Benachrichtigung angetippt → Aufgabe öffnen */
+function openTaskFromLink(id) {
+  const t = id && taskById(id);
+  if (!t) return;
+  state.selected = t.myDay === todayKey() ? 'myday' : t.listId;
+  searchQuery = '';
+  openTaskId = t.id;
+  setMobileView('tasks');
+  render();
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data?.type === 'open-task') openTaskFromLink(e.data.taskId);
+  });
+}
+
 $('#profile').addEventListener('click', e => {
   const r = e.currentTarget.getBoundingClientRect();
   accountMenu(r.left + 12, r.bottom);
@@ -1333,5 +1440,9 @@ if (Sync.needsLogin) {
 } else {
   render();
   checkReminders();
-  Sync.syncNow();
+  Sync.syncNow().then(() => {
+    const linked = new URLSearchParams(location.search).get('task');
+    if (linked) { openTaskFromLink(linked); history.replaceState(null, '', location.pathname); }
+  });
+  Push.refresh();
 }

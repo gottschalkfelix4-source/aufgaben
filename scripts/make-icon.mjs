@@ -29,13 +29,15 @@ function distToSegment(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-function render(size) {
+function render(size, fullBleed = false) {
   const S = 4; // Supersampling
   const raw = Buffer.alloc(size * (size * 4 + 1));
-  const r = size * 0.22, pad = size * 0.04;
+  const r = fullBleed ? 0 : size * 0.22, pad = fullBleed ? 0 : size * 0.04;
   const c1 = [0x25, 0x64, 0xcf], c2 = [0x5b, 0x9b, 0xf0];
-  const stroke = size * 0.085;
-  const p1 = [0.28, 0.53], p2 = [0.44, 0.69], p3 = [0.73, 0.36];
+  const k = fullBleed ? 0.8 : 1;
+  const sc = v => 0.5 + (v - 0.5) * k;
+  const stroke = size * 0.085 * k;
+  const p1 = [sc(0.28), sc(0.53)], p2 = [sc(0.44), sc(0.69)], p3 = [sc(0.73), sc(0.36)];
   for (let y = 0; y < size; y++) {
     raw[y * (size * 4 + 1)] = 0;
     for (let x = 0; x < size; x++) {
@@ -73,11 +75,15 @@ function render(size) {
 }
 
 const targets = [
-  [path.join(root, 'app', 'icon.png'), 256],
-  [path.join(root, 'desktop', 'build', 'icon.png'), 512],
+  [path.join(root, 'app', 'icon.png'), 256, false],
+  [path.join(root, 'app', 'icons', 'icon-192.png'), 192, false],
+  [path.join(root, 'app', 'icons', 'icon-512.png'), 512, false],
+  [path.join(root, 'app', 'icons', 'maskable-512.png'), 512, true],
+  [path.join(root, 'app', 'icons', 'apple-touch-icon.png'), 180, true],
+  [path.join(root, 'desktop', 'build', 'icon.png'), 512, false],
 ];
-for (const [file, size] of targets) {
+for (const [file, size, full] of targets) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, render(size));
+  fs.writeFileSync(file, render(size, full));
   console.log('Icon geschrieben:', path.relative(root, file), `${size}x${size}`);
 }

@@ -29,6 +29,8 @@ const ICONS = {
   arrowRight: '<path d="M4.5 12h15M13.5 6l6 6-6 6"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   file: '<path d="M7 3.5h7l4.5 4.5v12.5H7z"/><path d="M14 3.5V8h4.5"/>',
+  share: '<path d="M12 3.5v11M8 7l4-3.5L16 7"/><path d="M8.5 10.5H6.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-2"/>',
+  back: '<path d="M15 5.5L8.5 12l6.5 6.5"/>',
 };
 
 function icon(name, cls = '') {

@@ -4,7 +4,9 @@ FROM node:24-alpine
 RUN apk add --no-cache su-exec tzdata
 
 WORKDIR /opt/aufgaben
-COPY server/package.json server/server.js ./server/
+COPY server/package.json server/package-lock.json ./server/
+RUN cd server && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY server/server.js ./server/
 COPY app/ ./public/
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh && mkdir -p /data
