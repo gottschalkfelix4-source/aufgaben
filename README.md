@@ -4,6 +4,9 @@
 
 <p align="center">To-do-Listen für Windows und den Browser – mit eigenem Sync-Server, Benutzerkonten und Konfetti.</p>
 
+<p align="center"><img src="docs/screenshot.png" alt="Aufgaben: „Mein Tag“ mit geöffneter Detailansicht" width="900"></p>
+<p align="center"><img src="docs/screenshot-liste.png" alt="Aufgaben: eigene Liste mit grünem Design und erledigten Aufgaben" width="900"></p>
+
 ---
 
 ## Funktionen
@@ -104,7 +107,7 @@ npm start
 npm run dist
 ```
 
-Das App-Icon wird mit `node scripts/make-icon.mjs` erzeugt.
+Das App-Icon wird mit `node scripts/make-icon.mjs` erzeugt, die Screenshots mit `desktop/node_modules/.bin/electron scripts/screenshot.cjs`.
 
 ### Eigene Sounds
 
