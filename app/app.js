@@ -1098,7 +1098,7 @@ function checkReminders() {
   state.tasks.forEach(t => {
     if (t.reminder && !t.reminderFired && !t.done && new Date(t.reminder).getTime() <= now) {
       t.reminderFired = true; changed = true;
-      Sound.play('complete');
+      Sound.play('reminder');
       toast(`Erinnerung: ${t.title}`, 'Öffnen', () => { openTaskId = t.id; renderMain(); renderDetail(); });
       Push.notify('Erinnerung', t.title, 'rem-' + t.id);
     }

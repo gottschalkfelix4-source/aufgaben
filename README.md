@@ -136,7 +136,7 @@ Das App-Icon wird mit `node scripts/make-icon.mjs` erzeugt, die Screenshots mit 
 
 ### Eigene Sounds
 
-Audiodateien in `app/sounds/` ablegen und in `app/sounds/sounds.json` eintragen, z. B. `{ "complete": "complete.mp3", "add": "pop.wav" }`. Mögliche Einträge: `complete`, `uncomplete`, `add`, `star`, `remove`, `step`.
+Audiodateien in `app/sounds/` ablegen und in `app/sounds/sounds.json` eintragen, z. B. `{ "complete": "complete.mp3", "add": "pop.wav" }`. Mögliche Einträge: `complete` (abhaken), `uncomplete`, `add`, `star`, `remove`, `step` und `reminder` (fällige Erinnerung).
 
 ### Wie der Sync funktioniert
 

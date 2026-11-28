@@ -60,6 +60,20 @@ const Sound = (() => {
     step() {
       bell(1318.5, 0, 0.08, 0.3);
     },
+    // Erinnerung: weiches, marimbaartiges Klopfen – drei Töne auf und ein Echo,
+    // klar anders als das helle Abhak-"Ding"
+    reminder() {
+      const mallet = (freq, start, vol) => {
+        tone({ freq, start, dur: 0.5, vol, type: 'triangle', attack: 0.004 });
+        tone({ freq: freq * 4, start, dur: 0.07, vol: vol * 0.25, attack: 0.002 }); // Anschlag
+        tone({ freq: freq / 2, start, dur: 0.35, vol: vol * 0.35 });                 // Wärme
+      };
+      mallet(659.3, 0.00, 0.16);  // E5
+      mallet(830.6, 0.16, 0.16);  // G#5
+      mallet(987.8, 0.32, 0.18);  // B5
+      mallet(830.6, 0.70, 0.08);  // leises Echo
+      mallet(987.8, 0.86, 0.09);
+    },
   };
 
   // Optionale eigene Sounddateien, eingetragen in sounds/sounds.json,

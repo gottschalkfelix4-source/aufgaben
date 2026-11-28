@@ -11,6 +11,7 @@ Mögliche Einträge:
   star        Als wichtig markiert
   remove      Gelöscht
   step        Schritt erledigt
+  reminder    Erinnerung ist fällig
 
 Beispiel sounds.json:
   {
