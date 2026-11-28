@@ -7,10 +7,17 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Signierung über SignPath, sobald Zugangsdaten hinterlegt sind (sonst unsigniert)
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'aufgaben' }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,13 +33,68 @@ jobs:
         working-directory: desktop
         run: npm run dist
 
+      - name: Version und Dateinamen ermitteln
+        id: info
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./desktop/package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "file=Aufgaben-Setup-$VERSION.exe" >> "$GITHUB_OUTPUT"
+          # Für SignPath unter festem Namen bereitstellen (passt zur Artefakt-Konfiguration)
+          mkdir -p unsigned
+          cp "desktop/dist/Aufgaben-Setup-$VERSION.exe" unsigned/Aufgaben-Setup.exe
+
+      - name: Unsignierten Installer hochladen
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aufgaben-Setup-unsigniert
+          path: unsigned/Aufgaben-Setup.exe
+          if-no-files-found: error
+
+      - name: Bei SignPath signieren lassen
+        if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # Jede Signierung muss in SignPath von Hand freigegeben werden – bis zu 2 Stunden warten
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ toJSON(steps.info.outputs.version) }}
+
+      - name: Release-Datei vorbereiten
+        id: out
+        shell: bash
+        run: |
+          mkdir -p release
+          if [ -f signed/Aufgaben-Setup.exe ]; then
+            cp signed/Aufgaben-Setup.exe "release/${{ steps.info.outputs.file }}"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Installer ist signiert."
+          else
+            cp unsigned/Aufgaben-Setup.exe "release/${{ steps.info.outputs.file }}"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Installer ist NICHT signiert (SignPath noch nicht eingerichtet)."
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: Aufgaben-Setup
-          path: desktop/dist/*.exe
+          path: release/*.exe
 
       - name: An Release anhängen
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: desktop/dist/*.exe
+          files: release/*.exe
+          append_body: true
+          body: |
+
+            ---
+            ${{ steps.out.outputs.signed == 'true' && '✅ Der Windows-Installer ist digital signiert.' || '⚠️ Dieser Windows-Installer ist noch nicht signiert.' }} [Code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)

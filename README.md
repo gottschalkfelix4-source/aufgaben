@@ -123,7 +123,7 @@ Ab dann schickt der Server jede Erinnerung pünktlich aufs iPhone. Ein Tippen au
 
 ## Desktop-App
 
-Den Installer `Aufgaben-Setup-x.y.z.exe` gibt es unter [Releases](https://github.com/gottschalkfelix4-source/aufgaben/releases).
+Den Installer `Aufgaben-Setup-x.y.z.exe` gibt es unter [Releases](https://github.com/gottschalkfelix4-source/aufgaben/releases). Zur Signierung siehe [Code signing policy](#code-signing-policy).
 
 Die Desktop-App funktioniert auch ganz ohne Server. Zum Synchronisieren oben links auf das Profil klicken → **Mit Sync-Server verbinden …** und die Server-Adresse eintragen, z. B. `http://192.168.1.10:3000`. Vorhandene lokale Aufgaben werden dabei ins Konto übernommen.
 
@@ -182,6 +182,21 @@ Jede Liste und Aufgabe trägt einen Änderungszeitstempel. Beim Abgleich schickt
 | `PATCH` | `/api/admin/settings` | Registrierung öffnen/schließen (Admin) |
 
 Anmeldung über `Authorization: Bearer <token>`.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers und Reviewer:** [gottschalkfelix4-source](https://github.com/gottschalkfelix4-source)
+- **Approver (Freigabe jeder Signierung):** [gottschalkfelix4-source](https://github.com/gottschalkfelix4-source)
+
+Signiert wird nur der Windows-Installer, und nur wenn er über GitHub Actions direkt aus diesem Repository gebaut wurde ([Workflow](.github/workflows/desktop.yml)). Jede Signierung wird von Hand freigegeben.
+
+### Datenschutz
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Konkret: Ohne Konto bleiben alle Aufgaben auf dem Gerät. Erst wenn du dich mit einem Sync-Server verbindest, werden deine Aufgaben an **diesen, von dir angegebenen Server** übertragen. Schaltest du Benachrichtigungen ein, schickt dieser Server Erinnerungen über den Push-Dienst deines Geräts bzw. Browsers (z. B. Apple, Google, Mozilla, Microsoft). Die App enthält keine Werbung, kein Tracking und keine Analyse-Dienste.
 
 ## Lizenz
 
