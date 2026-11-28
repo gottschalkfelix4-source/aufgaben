@@ -1,7 +1,7 @@
 {
   "name": "aufgaben-desktop",
   "productName": "Aufgaben",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Aufgaben – To-do-Listen mit optionaler Synchronisierung",
   "main": "main.js",
   "private": true,

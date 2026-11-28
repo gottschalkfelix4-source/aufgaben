@@ -1179,8 +1179,11 @@ async function accountMenu(x, y) {
     } else if (push === 'needs-install') {
       items.push({ label: 'Benachrichtigungen einschalten', icon: 'bell', action: installHint });
     } else if (push === 'denied') {
-      items.push({ label: 'Benachrichtigungen blockiert', icon: 'bell', action: () => toast('Benachrichtigungen sind in den Einstellungen blockiert.') });
+      items.push({ label: 'Benachrichtigungen blockiert', icon: 'bell', action: pushCheckDialog });
+    } else if (push === 'insecure') {
+      items.push({ label: 'Benachrichtigungen einschalten', icon: 'bell', action: pushCheckDialog });
     }
+    if (!Sync.isDesktop) items.push({ label: 'Benachrichtigungen prüfen', icon: 'check', action: pushCheckDialog });
     items.push({ label: 'Namen ändern', icon: 'edit', action: changeNameDialog });
     items.push({ label: 'Passwort ändern', icon: 'edit', action: changePasswordDialog });
     if (u.isAdmin) items.push({ label: 'Benutzerverwaltung', icon: 'person', action: adminDialog });
@@ -1219,6 +1222,35 @@ async function sendTestPush() {
       ? `Test-Benachrichtigung an ${r.total === 1 ? '1 Gerät' : r.total + ' Geräte'} verschickt`
       : `Nur ${r.sent} von ${r.total} Geräten erreicht – Details unter „Geräte für Benachrichtigungen“`);
   } catch (e) { toast(e.message); }
+}
+
+async function pushCheckDialog() {
+  modalEl.innerHTML = '<div class="modal"><h2>Benachrichtigungen prüfen</h2><p>Prüfe …</p></div>';
+  modalEl.classList.remove('hidden');
+  const checks = await Push.diagnose();
+  const allOk = checks.every(c => c.ok);
+  const firstBad = checks.find(c => !c.ok);
+  const canEnable = Push.canPush && Sync.loggedIn && (!Push.isIOS || Push.isStandalone) && Notification.permission !== 'denied';
+  modalEl.innerHTML = `<div class="modal"><h2>Benachrichtigungen prüfen</h2>
+    <ul class="check-list">${checks.map(c => `<li class="${c.ok ? 'ok' : 'bad'}">
+      <span class="ck">${c.ok ? '✓' : '✗'}</span>
+      <span><b>${esc(c.label)}</b>${c.hint ? `<small>${esc(c.hint)}</small>` : ''}</span></li>`).join('')}</ul>
+    <p class="hint-small">${allOk ? 'Alles bereit – Erinnerungen kommen auch bei gesperrtem iPhone an.' : `Als Nächstes: ${esc(firstBad.label)}.`}</p>
+    <div class="modal-actions">
+      ${canEnable && !allOk ? '<button class="btn accent" data-pc="enable">Einschalten</button>' : ''}
+      ${allOk ? '<button class="btn" data-pc="test">Test senden</button>' : ''}
+      <button class="btn${canEnable && !allOk ? '' : ' accent'}" data-m="cancel">Schließen</button>
+    </div></div>`;
+  modalEl.onchange = null;
+  modalEl.onclick = e => {
+    if (e.target === modalEl || e.target.dataset.m === 'cancel') return modalEl.classList.add('hidden');
+    const a = e.target.closest('[data-pc]')?.dataset.pc;
+    if (a === 'enable') {
+      // Muss direkt im Tippen passieren (Safari)
+      Push.enable().then(() => sendTestPush()).catch(err => toast(err.message)).finally(() => setTimeout(pushCheckDialog, 1200));
+    }
+    if (a === 'test') sendTestPush().finally(() => setTimeout(pushCheckDialog, 1500));
+  };
 }
 
 async function pushDevicesDialog() {

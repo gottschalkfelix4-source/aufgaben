@@ -429,3 +429,11 @@ button, [data-task], [data-nav] { touch-action: manipulation; -webkit-tap-highli
 .swipe-bg.done { background: #2f9e44; justify-content: flex-start; }
 .swipe-bg.del { background: #d13438; justify-content: flex-end; }
 .swipe-bg.armed .ic { animation: pop .3s; }
+
+/* Prüfliste Benachrichtigungen */
+.check-list { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.check-list li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.35; }
+.check-list .ck { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; flex-shrink: 0; color: #fff; }
+.check-list li.ok .ck { background: #2f9e44; }
+.check-list li.bad .ck { background: #d13438; }
+.check-list small { display: block; color: var(--text-2); font-size: 12px; margin-top: 2px; word-break: break-word; }

@@ -1,6 +1,6 @@
 {
   "name": "aufgaben-server",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Sync-Server mit Benutzerkonten und Web-Oberfläche für die Aufgaben-App",
   "type": "module",
   "main": "server.js",

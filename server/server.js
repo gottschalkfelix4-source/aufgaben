@@ -247,6 +247,9 @@ const addDead = db.prepare('INSERT OR REPLACE INTO dead_subs (endpoint, at) VALU
 const isDead = db.prepare('SELECT 1 FROM dead_subs WHERE endpoint = ?');
 const clearDead = db.prepare('DELETE FROM dead_subs WHERE endpoint = ?');
 
+const svcName = ep => { try { const h = new URL(ep).hostname; return /apple/.test(h) ? 'Apple' : /google|fcm/.test(h) ? 'Google' : /mozilla/.test(h) ? 'Mozilla' : /windows|notify/.test(h) ? 'Microsoft' : h; } catch { return '?'; } };
+const logPush = (...a) => console.log(new Date().toISOString(), '[Push]', ...a);
+
 async function pushToUser(userId, payload, { ttl = 24 * 3600, only = null } = {}) {
   // only: nur diese Geräte (Endpunkte) erneut versuchen
   const subs = q.subsByUser.all(userId).filter(s => !only || only.includes(s.endpoint));
@@ -266,21 +269,24 @@ async function pushToUser(userId, payload, { ttl = 24 * 3600, only = null } = {}
       );
       ok++;
       markSubOk.run(Date.now(), s.endpoint);
+      logPush(`zugestellt an ${s.client || 'Gerät'} über ${svcName(s.endpoint)} (Konto ${userId}, „${payload.tag || ''}“)`);
     } catch (e) {
       const code = e.statusCode || 0;
       if (code === 404 || code === 410) {
         // Abo ist abgelaufen: entfernen und merken, damit das Gerät sich neu anmeldet
         q.deleteSub.run(s.endpoint);
         addDead.run(s.endpoint, Date.now());
+        logPush(`Abo abgelaufen (${code}) bei ${s.client || 'Gerät'} über ${svcName(s.endpoint)} – Gerät muss sich neu anmelden`);
       } else {
         // 429/5xx/Netzwerk: später erneut versuchen
         transient++;
         failed.push(s.endpoint);
         markSubErr.run(`${code || 'Netzwerk'} ${String(e.body || e.message || '').slice(0, 120)}`, s.endpoint);
-        console.warn('Push fehlgeschlagen:', code || '', e.body || e.message);
+        logPush(`FEHLER ${code || 'Netzwerk'} bei ${s.client || 'Gerät'} über ${svcName(s.endpoint)}: ${String(e.body || e.message || '').trim()}`);
       }
     }
   }));
+  if (!subs.length) logPush(`Konto ${userId} hat kein Gerät für Benachrichtigungen angemeldet („${payload.tag || ''}“ nicht verschickt)`);
   return { sent: ok, total: subs.length, transient, failed };
 }
 
@@ -300,7 +306,8 @@ function indexReminders(userId, doc) {
     // Immer pushen – auch wenn ein anderes, geöffnetes Gerät die Erinnerung schon gezeigt hat.
     // Nur sehr alte, bereits gezeigte Erinnerungen nicht nachträglich schicken.
     const stale = w.fired && w.at < now - 15 * 60000;
-    q.insertReminder.run(userId, w.id, w.at, w.title, stale ? 1 : 0);
+    const ins = q.insertReminder.run(userId, w.id, w.at, w.title, stale ? 1 : 0);
+    if (ins.changes) logPush(`Erinnerung erfasst für Konto ${userId}: fällig ${new Date(w.at).toISOString()} (in ${Math.round((w.at - now) / 60000)} min)`);
     q.updateReminderTitle.run(w.title, userId, w.id, w.at);
   }
   scheduleNext();
@@ -517,10 +524,12 @@ async function handleApi(req, res, url) {
     if (typeof s.endpoint !== 'string' || !/^https:\/\//.test(s.endpoint) || s.endpoint.length > 1000
       || typeof s.keys?.p256dh !== 'string' || typeof s.keys?.auth !== 'string') return fail(res, 400, 'Ungültiges Push-Abo.');
     // Ist dieses Abo schon als abgelaufen bekannt, soll das Gerät ein neues anlegen
-    if (isDead.get(s.endpoint)) return send(res, 200, { ok: false, renew: true });
+    if (isDead.get(s.endpoint)) { logPush(`abgelaufenes Abo erneut gemeldet von Konto ${user.id} – neues Abo angefordert`); return send(res, 200, { ok: false, renew: true }); }
     if (typeof body.oldEndpoint === 'string' && body.oldEndpoint !== s.endpoint) q.deleteUserSub.run(body.oldEndpoint, user.id);
+    const known = q.subsByUser.all(user.id).some(x => x.endpoint === s.endpoint);
     q.upsertSub.run(s.endpoint, user.id, s.keys.p256dh, s.keys.auth, String(body.device || req.headers['user-agent'] || '').slice(0, 200), Date.now());
     clearDead.run(s.endpoint);
+    if (!known) logPush(`Gerät angemeldet: ${body.device || 'unbekannt'} über ${svcName(s.endpoint)} (Konto ${user.id})`);
     return send(res, 200, { ok: true });
   }
   if (p === '/api/push/unsubscribe' && m === 'POST') {
