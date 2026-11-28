@@ -1,5 +1,6 @@
 // Service Worker: Offline-Start und Push-Benachrichtigungen
-const CACHE = 'aufgaben-v1';
+const CACHE = 'aufgaben-v2';
+const AUTH_CACHE = 'aufgaben-auth';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/app.js', '/icons.js', '/sounds.js', '/confetti.js', '/sync.js', '/push.js',
   '/manifest.webmanifest', '/icon.png', '/icons/icon-192.png', '/icons/apple-touch-icon.png',
@@ -12,7 +13,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== CACHE && k !== AUTH_CACHE) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -38,18 +39,53 @@ self.addEventListener('fetch', e => {
   })());
 });
 
+// iOS entzieht die Push-Erlaubnis, wenn auf eine Nachricht keine Benachrichtigung folgt –
+// deshalb wird in jedem Fall etwas angezeigt, auch wenn die Daten kaputt sind.
 self.addEventListener('push', e => {
   let data = {};
-  try { data = e.data ? e.data.json() : {}; } catch { data = { body: e.data?.text() }; }
+  try { data = e.data ? e.data.json() : {}; } catch { try { data = { body: e.data?.text() }; } catch { data = {}; } }
   const title = data.title || 'Aufgaben';
-  e.waitUntil(self.registration.showNotification(title, {
-    body: data.body || '',
-    tag: data.tag,
+  const opts = {
+    body: data.body || 'Du hast eine Erinnerung.',
+    tag: data.tag || undefined,
     renotify: !!data.tag,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
+    timestamp: data.at || Date.now(),
     data: { url: data.url || '/', taskId: data.taskId || null },
-  }));
+  };
+  e.waitUntil(
+    self.registration.showNotification(title, opts)
+      .catch(() => self.registration.showNotification(title, { body: opts.body }))
+  );
+});
+
+// Anmeldedaten für die Abo-Erneuerung im Hintergrund (vom geöffneten App-Fenster übergeben)
+self.addEventListener('message', e => {
+  if (e.data?.type !== 'auth') return;
+  e.waitUntil(caches.open(AUTH_CACHE).then(c => e.data.token
+    ? c.put('/__auth', new Response(JSON.stringify({ token: e.data.token, device: e.data.device || '' })))
+    : c.delete('/__auth')));
+});
+
+// Push-Dienst hat das Abo erneuert (oder es ist abgelaufen): neues Abo anlegen und dem Server melden
+self.addEventListener('pushsubscriptionchange', e => {
+  e.waitUntil((async () => {
+    const hit = await (await caches.open(AUTH_CACHE)).match('/__auth');
+    if (!hit) return;
+    const { token, device } = await hit.json();
+    let sub = e.newSubscription;
+    if (!sub) {
+      const key = e.oldSubscription?.options?.applicationServerKey
+        || await fetch('/api/push/key', { headers: { Authorization: 'Bearer ' + token } }).then(r => r.json()).then(j => j.publicKey);
+      sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    }
+    await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ subscription: sub.toJSON(), oldEndpoint: e.oldSubscription?.endpoint, device }),
+    });
+  })().catch(() => {}));
 });
 
 self.addEventListener('notificationclick', e => {

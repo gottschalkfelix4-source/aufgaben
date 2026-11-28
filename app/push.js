@@ -23,7 +23,37 @@ const Push = (() => {
     return r ? r.pushManager.getSubscription() : null;
   }
 
-  return {
+  // Lesbarer Gerätename für die Geräteübersicht
+  function deviceName() {
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua) || isIOS) return 'iPad';
+    if (/Android/.test(ua)) return 'Android';
+    const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+    const os = /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+    return os ? `${browser} auf ${os}` : browser;
+  }
+
+  // Dem Service Worker die Anmeldung geben, damit er abgelaufene Abos selbst erneuern kann
+  async function shareAuth() {
+    const r = await ready;
+    const sw = r?.active || navigator.serviceWorker?.controller;
+    if (sw) sw.postMessage({ type: 'auth', token: Sync.auth?.token || null, device: deviceName() });
+  }
+
+  async function subscribeFresh(r, publicKey) {
+    return r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+  }
+
+  async function register(sub, oldEndpoint) {
+    return Sync.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON(), oldEndpoint, device: deviceName() } });
+  }
+
+  let lastRefresh = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastRefresh > 30 * 60000) { lastRefresh = Date.now(); api.refresh(); }
+  });
+
+  const api = {
     isIOS,
     isStandalone,
     canPush,
@@ -54,8 +84,10 @@ const Push = (() => {
         const same = old && btoa(String.fromCharCode(...new Uint8Array(old))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === publicKey;
         if (!same) { await sub.unsubscribe(); sub = null; }
       }
-      if (!sub) sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
-      await Sync.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+      if (!sub) sub = await subscribeFresh(r, publicKey);
+      const res = await register(sub);
+      if (res.renew) { const old = sub.endpoint; await sub.unsubscribe(); sub = await subscribeFresh(r, publicKey); await register(sub, old); }
+      shareAuth();
     },
 
     async disable() {
@@ -69,11 +101,34 @@ const Push = (() => {
       return Sync.api('/api/push/test', { method: 'POST' });
     },
 
-    // Bestehendes Abo nach dem Start erneut melden (z. B. nach neuer Anmeldung)
+    // Selbstheilung beim Start und beim Zurückkehren in die App:
+    // fehlendes oder abgelaufenes Abo wird automatisch neu angelegt und dem Server gemeldet.
     async refresh() {
       if (!canPush || !Sync.loggedIn || Notification.permission !== 'granted') return;
+      try {
+        const r = await ready;
+        if (!r) return;
+        shareAuth();
+        const { publicKey } = await Sync.api('/api/push/key');
+        let sub = await r.pushManager.getSubscription();
+        if (!sub) { sub = await subscribeFresh(r, publicKey); await register(sub); return; }
+        const res = await register(sub);
+        if (res.renew) {
+          const old = sub.endpoint;
+          await sub.unsubscribe();
+          sub = await subscribeFresh(r, publicKey);
+          await register(sub, old);
+        }
+      } catch (e) { console.warn('Push-Abo:', e); }
+    },
+
+    async devices() {
       const sub = await currentSub();
-      if (sub) Sync.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } }).catch(() => {});
+      return Sync.api('/api/push/devices' + (sub ? '?endpoint=' + encodeURIComponent(sub.endpoint) : ''));
+    },
+
+    async removeDevice(id) {
+      return Sync.api('/api/push/devices/' + id, { method: 'DELETE' });
     },
 
     // Lokale Benachrichtigung (App geöffnet), über den Service Worker – klappt auch auf iOS
@@ -88,6 +143,8 @@ const Push = (() => {
 
     async beforeLogout() {
       try { await this.disable(); } catch { /* egal */ }
+      try { const r = await ready; (r?.active)?.postMessage({ type: 'auth', token: null }); } catch { /* egal */ }
     },
   };
+  return api;
 })();

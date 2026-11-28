@@ -420,8 +420,9 @@ const REPEAT_LABEL = { daily: 'Täglich', weekdays: 'Werktage', weekly: 'Wöchen
 function renderDetail() {
   const d = $('#detail');
   const t = openTaskId && taskById(openTaskId);
-  if (!t) { d.classList.remove('open'); d.innerHTML = ''; openTaskId = null; return; }
+  if (!t) { d.classList.remove('open'); d.innerHTML = ''; openTaskId = null; updateStatusBar(); return; }
   d.classList.add('open');
+  updateStatusBar();
   const inMyDay = t.myDay === todayKey();
   const dueDiff = t.due ? diffDays(t.due, todayKey()) : 0;
   const created = new Date(t.created);
@@ -487,7 +488,7 @@ function renderDetail() {
 
 function autoGrow(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
 
-function render() { renderSidebar(); renderMain(); renderDetail(); save(); }
+function render() { renderSidebar(); renderMain(); renderDetail(); save(); updateStatusBar(); }
 function renderLists() { renderSidebar(); renderMain(); save(); }
 
 /* =========================================================
@@ -529,10 +530,19 @@ function setDone(t, done) {
   t.completedAt = done ? Date.now() : null;
   if (done && t.repeat && t.due) {
     // Nächste Wiederholung anlegen
+    const due = nextDue(t.due, t.repeat);
+    // Erinnerung um denselben Abstand verschieben wie das Fälligkeitsdatum
+    let reminder = null;
+    if (t.reminder) {
+      const shift = diffDays(due, t.due);
+      const r = parseKey(t.reminder.slice(0, 10));
+      r.setDate(r.getDate() + shift);
+      reminder = `${dateKey(r)}${t.reminder.slice(10)}`;
+    }
     state.tasks.push({
-      ...t, id: uid(), done: false, completedAt: null, due: nextDue(t.due, t.repeat),
+      ...t, id: uid(), done: false, completedAt: null, due,
       steps: t.steps.map(s => ({ ...s, id: uid(), done: false })),
-      reminder: null, reminderFired: false, myDay: null, created: Date.now(), order: Date.now(),
+      reminder, reminderAt: null, reminderFired: false, myDay: null, created: Date.now(), order: Date.now(),
     });
     t.repeat = null;
   }
@@ -645,7 +655,20 @@ function selectList(id) {
 /* Handy-Ansicht: Listen → Aufgaben → Details, jeweils bildschirmfüllend */
 const mobileMQ = window.matchMedia('(max-width: 700px)');
 const isTouch = window.matchMedia('(pointer: coarse)').matches;
-function setMobileView(v) { document.body.dataset.mview = v; }
+function setMobileView(v) { document.body.dataset.mview = v; updateStatusBar(); }
+
+// Farbe hinter der iPhone-Statusleiste passend zur sichtbaren Ansicht
+const themeMeta = document.querySelector('meta[name="theme-color"]');
+function updateStatusBar() {
+  let color = '#2564cf';
+  if (document.body.dataset.mview === 'tasks' || $('#detail')?.classList.contains('open')) {
+    const th = searchQuery ? THEMES.blue : themeOf(state.selected);
+    if (th.photo && !$('#detail')?.classList.contains('open')) color = 'rgba(0,0,0,.12)';
+    else color = th.photo ? '#2564cf' : th.fg;
+  }
+  document.documentElement.style.setProperty('--sb', color);
+  if (themeMeta) themeMeta.content = color.startsWith('rgba') ? '#4f3c86' : color;
+}
 setMobileView('lists');
 
 function openTask(id) {
@@ -903,6 +926,7 @@ $('#sortChip').addEventListener('click', e => {
 
 const tasksEl = $('#tasks');
 tasksEl.addEventListener('click', e => {
+  if (Date.now() < suppressClickUntil) return; // gerade gewischt, kein Tippen
   const g = e.target.closest('[data-group]');
   if (g) {
     const k = g.dataset.group;
@@ -1142,8 +1166,13 @@ async function accountMenu(x, y) {
   if (u) {
     items.push({ title: `${u.displayName} (@${u.username})` });
     items.push({ label: 'Jetzt synchronisieren', icon: 'repeat', action: () => Sync.syncNow() });
+    if (push !== 'on' && push !== 'needs-install' && push !== 'unsupported') {
+      // Auch ohne Push auf diesem Gerät: Übersicht der anderen Geräte
+      items.push({ label: 'Geräte für Benachrichtigungen', icon: 'bell', action: pushDevicesDialog });
+    }
     if (push === 'on') {
-      items.push({ label: 'Test-Benachrichtigung senden', icon: 'bell', action: () => Push.test().then(() => toast('Test-Benachrichtigung verschickt')).catch(e => toast(e.message)) });
+      items.push({ label: 'Test-Benachrichtigung senden', icon: 'bell', action: sendTestPush });
+      items.push({ label: 'Geräte für Benachrichtigungen', icon: 'bell', action: pushDevicesDialog });
       items.push({ label: 'Benachrichtigungen ausschalten', icon: 'bell', action: () => Push.disable().then(() => toast('Benachrichtigungen ausgeschaltet')) });
     } else if (push === 'off') {
       items.push({ label: 'Benachrichtigungen einschalten', icon: 'bell', action: enablePush });
@@ -1179,8 +1208,44 @@ function logoutFlow() {
 function enablePush() {
   // Direkt im Tippen ausführen – iOS fragt nur dann nach der Erlaubnis
   Push.enable()
-    .then(() => { toast('Benachrichtigungen sind eingeschaltet'); return Push.test(); })
+    .then(() => { toast('Benachrichtigungen sind eingeschaltet'); return sendTestPush(); })
     .catch(e => toast(e.message));
+}
+
+async function sendTestPush() {
+  try {
+    const r = await Push.test();
+    toast(r.sent === r.total
+      ? `Test-Benachrichtigung an ${r.total === 1 ? '1 Gerät' : r.total + ' Geräte'} verschickt`
+      : `Nur ${r.sent} von ${r.total} Geräten erreicht – Details unter „Geräte für Benachrichtigungen“`);
+  } catch (e) { toast(e.message); }
+}
+
+async function pushDevicesDialog() {
+  let data;
+  try { data = await Push.devices(); } catch (e) { return toast(e.message); }
+  const when = ts => ts ? new Date(ts).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie';
+  const svc = s => /apple/.test(s) ? 'Apple' : /google|fcm/.test(s) ? 'Google' : /mozilla/.test(s) ? 'Mozilla' : /windows|notify/.test(s) ? 'Microsoft' : s;
+  modalEl.innerHTML = `<div class="modal wide"><h2>Geräte für Benachrichtigungen</h2>
+    ${data.devices.length ? `<div class="user-table">${data.devices.map(d => `
+      <div class="ut-row dev-row" data-dev="${d.id}">
+        <span><b>${esc(d.device || 'Gerät')}${d.thisDevice ? ' · dieses Gerät' : ''}</b><small>über ${esc(svc(d.service))} · seit ${when(d.createdAt)}</small></span>
+        <span class="${d.lastError ? 'dev-bad' : 'dev-ok'}">${d.lastError ? `Fehler: ${esc(d.lastError)}` : `Zuletzt zugestellt: ${when(d.lastOk)}`}</span>
+        <span class="ut-actions"><button class="icon-btn" data-devdel="${d.id}" title="Gerät entfernen">${icon('trash')}</button></span>
+      </div>`).join('')}</div>`
+    : '<p>Noch kein Gerät angemeldet. Öffne Aufgaben auf dem Handy und schalte im Profil die Benachrichtigungen ein.</p>'}
+    <div class="modal-actions">
+      ${data.devices.length ? '<button class="btn" data-devtest="1">Test senden</button>' : ''}
+      <button class="btn accent" data-m="cancel">Schließen</button>
+    </div></div>`;
+  modalEl.classList.remove('hidden');
+  modalEl.onchange = null;
+  modalEl.onclick = async e => {
+    if (e.target === modalEl || e.target.dataset.m === 'cancel') return modalEl.classList.add('hidden');
+    const del = e.target.closest('[data-devdel]');
+    if (del) { await Push.removeDevice(del.dataset.devdel).catch(() => {}); return pushDevicesDialog(); }
+    if (e.target.closest('[data-devtest]')) { await sendTestPush(); setTimeout(pushDevicesDialog, 1500); }
+  };
 }
 
 function installHint() {
@@ -1401,6 +1466,104 @@ longPress(tasksEl, '[data-task]', (el, x, y) => taskMenu(x, y, taskById(el.datas
 longPress($('#sidebar'), '[data-nav]', (el, x, y) => listMenu(x, y, el.dataset.nav));
 // iOS liefert beim langen Drücken zusätzlich ein contextmenu-Ereignis – das eigene Menü reicht
 if (isTouch) document.addEventListener('contextmenu', e => { if (e.target.closest('[data-task],[data-nav]')) e.preventDefault(); }, true);
+
+/* =========================================================
+   Wischgesten (Touch)
+   - vom linken Rand nach rechts: zurück (Details → Aufgaben → Listen)
+   - Aufgabe nach rechts: erledigen, nach links: löschen
+   ========================================================= */
+let suppressClickUntil = 0;
+if (isTouch) {
+  const W = () => window.innerWidth;
+  const EDGE = 28;
+  let g = null;
+
+  const reset = el => { if (!el) return; el.style.transition = ''; el.style.transform = ''; el.style.visibility = ''; };
+
+  document.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || !ctxEl.classList.contains('hidden') || !modalEl.classList.contains('hidden')) return;
+    const t = e.touches[0];
+    const detailOpen = $('#detail').classList.contains('open');
+    const view = document.body.dataset.mview;
+    if (mobileMQ.matches && t.clientX <= EDGE && (detailOpen || view === 'tasks')) {
+      g = { type: 'page', x: t.clientX, y: t.clientY, dx: 0, lock: null,
+        el: detailOpen ? $('#detail') : $('#main'), under: detailOpen ? $('#main') : $('#sidebar'), detail: detailOpen };
+      return;
+    }
+    const row = e.target.closest('.task');
+    if (row && !e.target.closest('.check,.star-btn') && tasksEl.contains(row)) {
+      g = { type: 'row', x: t.clientX, y: t.clientY, dx: 0, lock: null, row, bg: null };
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchmove', e => {
+    if (!g) return;
+    const t = e.touches[0];
+    const dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g.lock) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) g.lock = 'x';
+      else if (Math.abs(dy) > 10) { g = null; return; }
+      else return;
+    }
+    e.preventDefault();
+    g.dx = dx;
+    if (g.type === 'page') {
+      const x = Math.max(0, dx);
+      g.el.style.transition = 'none';
+      g.el.style.transform = `translateX(${x}px)`;
+      g.under.style.transition = 'none';
+      g.under.style.visibility = 'visible';
+      g.under.style.transform = g.detail ? 'none' : `translateX(${-25 + 25 * Math.min(1, x / W())}%)`;
+    } else {
+      const row = g.row;
+      if (!g.bg) {
+        row.classList.add('swiping');
+        g.bg = document.createElement('div');
+        g.bg.className = 'swipe-bg';
+        const scroll = $('#tasksScroll');
+        const rr = row.getBoundingClientRect(), sr = scroll.getBoundingClientRect();
+        Object.assign(g.bg.style, { left: rr.left - sr.left + 'px', top: rr.top - sr.top + scroll.scrollTop + 'px', width: rr.width + 'px', height: rr.height + 'px' });
+        scroll.appendChild(g.bg);
+      }
+      const done = row.classList.contains('done');
+      const right = dx > 0;
+      g.bg.className = 'swipe-bg ' + (right ? 'done' : 'del') + (Math.abs(dx) > 90 ? ' armed' : '');
+      g.bg.innerHTML = right ? `${icon(done ? 'repeat' : 'check')}<span>${done ? 'Wieder öffnen' : 'Erledigt'}</span>` : `<span>Löschen</span>${icon('trash')}`;
+      row.style.transform = `translateX(${dx * (Math.abs(dx) > 120 ? 0.6 : 1) + (Math.abs(dx) > 120 ? Math.sign(dx) * 48 : 0)}px)`;
+    }
+  }, { passive: false });
+
+  const end = () => {
+    if (!g) return;
+    const s = g; g = null;
+    if (!s.lock) return;
+    suppressClickUntil = Date.now() + 400;
+    if (s.type === 'page') {
+      const go = s.dx > W() * 0.3;
+      s.el.style.transition = 'transform .22s cubic-bezier(.2,.8,.2,1)';
+      s.under.style.transition = 'transform .22s cubic-bezier(.2,.8,.2,1)';
+      s.el.style.transform = go ? 'translateX(100%)' : 'translateX(0)';
+      s.under.style.transform = go || s.detail ? 'none' : 'translateX(-25%)';
+      setTimeout(() => {
+        if (go) {
+          if (s.detail) { openTaskId = null; renderMain(); renderDetail(); updateStatusBar(); }
+          else { setMobileView('lists'); renderSidebar(); }
+        }
+        reset(s.el); reset(s.under);
+      }, 230);
+      return;
+    }
+    // Aufgabe
+    const row = s.row, id = row.dataset.task;
+    row.classList.add('snap');
+    row.style.transform = '';
+    setTimeout(() => { row.classList.remove('swiping', 'snap'); s.bg?.remove(); }, 230);
+    if (s.dx > 90) setTimeout(() => toggleDone(id, row.isConnected ? row : null), 120);
+    else if (s.dx < -90) setTimeout(() => deleteTask(id), 150);
+  };
+  document.addEventListener('touchend', end);
+  document.addEventListener('touchcancel', end);
+}
 
 /* Benachrichtigung angetippt → Aufgabe öffnen */
 function openTaskFromLink(id) {

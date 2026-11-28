@@ -103,6 +103,20 @@ Aufgaben lässt sich auf dem iPhone wie eine App installieren und schickt Erinne
 3. Aufgaben **vom Home-Bildschirm** starten und anmelden.
 4. Oben links auf das Profil tippen → **Benachrichtigungen einschalten** → erlauben. Zur Kontrolle kommt sofort eine Test-Benachrichtigung.
 
+**Bedienung auf dem iPhone**
+
+- Aufgabe **nach rechts wischen**: erledigen · **nach links wischen**: löschen
+- **Vom linken Rand nach rechts wischen**: zurück (Details → Aufgaben → Listen)
+- **Lange drücken**: Menü mit allen Optionen
+
+**Zuverlässige Zustellung**
+
+- Der Server wacht genau zum fälligen Zeitpunkt auf und verschickt die Erinnerung sofort mit hoher Priorität.
+- Ist ein Gerät kurz nicht erreichbar, versucht er es nur für dieses Gerät erneut (nach 30 s, 2, 5, 15, 30 und 60 Minuten). Ist das Handy offline, hält der Push-Dienst die Nachricht bis zu 24 Stunden vor.
+- Läuft ein Push-Abo ab, merkt sich der Server das. Die App legt beim nächsten Öffnen automatisch ein neues Abo an, und der Service Worker erneuert Abos auch im Hintergrund.
+- Wiederholende Aufgaben nehmen ihre Erinnerung in die nächste Wiederkehr mit.
+- Unter Profil → **Geräte für Benachrichtigungen** steht für jedes Gerät, wann zuletzt etwas zugestellt wurde oder welcher Fehler auftrat.
+
 Ab dann schickt der Server jede Erinnerung pünktlich aufs iPhone. Ein Tippen auf die Benachrichtigung öffnet direkt die Aufgabe. Das funktioniert genauso auf Android und in Desktop-Browsern (Chrome, Edge, Firefox, Safari).
 
 > Die Schlüssel für Push (VAPID) erzeugt der Server beim ersten Start selbst und speichert sie in der Datenbank. Wer sie fest vorgeben möchte, setzt `VAPID_PUBLIC_KEY` und `VAPID_PRIVATE_KEY`.
@@ -161,6 +175,8 @@ Jede Liste und Aufgabe trägt einen Änderungszeitstempel. Beim Abgleich schickt
 | `POST` | `/api/push/subscribe` | Gerät für Push anmelden |
 | `POST` | `/api/push/unsubscribe` | Gerät abmelden |
 | `POST` | `/api/push/test` | Test-Benachrichtigung an alle eigenen Geräte |
+| `GET` | `/api/push/devices` | Angemeldete Geräte mit letzter Zustellung |
+| `DELETE` | `/api/push/devices/:id` | Gerät entfernen |
 | `GET` | `/api/admin/users` | Benutzerliste (Admin) |
 | `PATCH`/`DELETE` | `/api/admin/users/:id` | Admin-Recht, Passwort zurücksetzen, löschen (Admin) |
 | `PATCH` | `/api/admin/settings` | Registrierung öffnen/schließen (Admin) |

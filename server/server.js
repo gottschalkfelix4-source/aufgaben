@@ -74,7 +74,23 @@ db.exec(`
     PRIMARY KEY (user_id, task_id, at)
   );
   CREATE INDEX IF NOT EXISTS reminders_due ON reminders (sent, at);
+  CREATE TABLE IF NOT EXISTS dead_subs (
+    endpoint TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+  );
 `);
+// Spalten nachrüsten (ältere Datenbanken)
+for (const [table, col, def] of [
+  ['reminders', 'attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['reminders', 'next_try', 'INTEGER'],
+  ['reminders', 'pending_subs', 'TEXT'],
+  ['push_subs', 'last_ok', 'INTEGER'],
+  ['push_subs', 'last_error', 'TEXT'],
+  ['push_subs', 'fail_count', 'INTEGER NOT NULL DEFAULT 0'],
+]) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
 
 const q = {
   userCount: db.prepare('SELECT COUNT(*) AS n FROM users'),
@@ -109,9 +125,11 @@ const q = {
   updateReminderTitle: db.prepare('UPDATE reminders SET title = ? WHERE user_id = ? AND task_id = ? AND at = ?'),
   pendingByUser: db.prepare('SELECT task_id, at FROM reminders WHERE user_id = ? AND sent = 0'),
   deleteReminder: db.prepare('DELETE FROM reminders WHERE user_id = ? AND task_id = ? AND at = ?'),
-  dueReminders: db.prepare('SELECT * FROM reminders WHERE sent = 0 AND at <= ? ORDER BY at LIMIT 200'),
+  dueReminders: db.prepare('SELECT * FROM reminders WHERE sent = 0 AND at <= ? AND (next_try IS NULL OR next_try <= ?) ORDER BY at LIMIT 200'),
   markSent: db.prepare('UPDATE reminders SET sent = 1 WHERE user_id = ? AND task_id = ? AND at = ?'),
   purgeReminders: db.prepare('DELETE FROM reminders WHERE at < ?'),
+  purgeDead: db.prepare('DELETE FROM dead_subs WHERE at < ?'),
+  subsList: db.prepare('SELECT endpoint, client, created_at, last_ok, last_error, fail_count FROM push_subs WHERE user_id = ? ORDER BY created_at'),
   getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
   setSetting: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
 };
@@ -222,24 +240,48 @@ if (!vapid.publicKey || !vapid.privateKey) {
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'https://github.com/gottschalkfelix4-source/aufgaben';
 webpush.setVapidDetails(VAPID_SUBJECT, vapid.publicKey, vapid.privateKey);
 
-async function pushToUser(userId, payload) {
-  const subs = q.subsByUser.all(userId);
-  let ok = 0;
+// Ergebnis pro Gerät festhalten, damit man sieht, ob Push wirklich ankommt
+const markSubOk = db.prepare('UPDATE push_subs SET last_ok = ?, last_error = NULL, fail_count = 0 WHERE endpoint = ?');
+const markSubErr = db.prepare('UPDATE push_subs SET last_error = ?, fail_count = fail_count + 1 WHERE endpoint = ?');
+const addDead = db.prepare('INSERT OR REPLACE INTO dead_subs (endpoint, at) VALUES (?, ?)');
+const isDead = db.prepare('SELECT 1 FROM dead_subs WHERE endpoint = ?');
+const clearDead = db.prepare('DELETE FROM dead_subs WHERE endpoint = ?');
+
+async function pushToUser(userId, payload, { ttl = 24 * 3600, only = null } = {}) {
+  // only: nur diese Geräte (Endpunkte) erneut versuchen
+  const subs = q.subsByUser.all(userId).filter(s => !only || only.includes(s.endpoint));
+  let ok = 0, transient = 0;
+  const failed = [];
   await Promise.all(subs.map(async s => {
     try {
       await webpush.sendNotification(
         { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
         JSON.stringify(payload),
-        { TTL: 6 * 3600, urgency: 'high', topic: payload.tag ? String(payload.tag).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : undefined },
+        {
+          TTL: ttl,          // so lange hält Apple/Google die Nachricht, falls das Handy offline ist
+          urgency: 'high',   // sofort zustellen, auch im Stromsparmodus
+          topic: payload.tag ? String(payload.tag).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : undefined,
+          timeout: 15000,
+        },
       );
       ok++;
+      markSubOk.run(Date.now(), s.endpoint);
     } catch (e) {
-      // Abgelaufene oder abgemeldete Abos entfernen
-      if (e.statusCode === 404 || e.statusCode === 410) q.deleteSub.run(s.endpoint);
-      else console.warn('Push fehlgeschlagen:', e.statusCode || '', e.body || e.message);
+      const code = e.statusCode || 0;
+      if (code === 404 || code === 410) {
+        // Abo ist abgelaufen: entfernen und merken, damit das Gerät sich neu anmeldet
+        q.deleteSub.run(s.endpoint);
+        addDead.run(s.endpoint, Date.now());
+      } else {
+        // 429/5xx/Netzwerk: später erneut versuchen
+        transient++;
+        failed.push(s.endpoint);
+        markSubErr.run(`${code || 'Netzwerk'} ${String(e.body || e.message || '').slice(0, 120)}`, s.endpoint);
+        console.warn('Push fehlgeschlagen:', code || '', e.body || e.message);
+      }
     }
   }));
-  return { sent: ok, total: subs.length };
+  return { sent: ok, total: subs.length, transient, failed };
 }
 
 // Erinnerungen aus dem Aufgabenstand eines Kontos übernehmen
@@ -255,11 +297,18 @@ function indexReminders(userId, doc) {
     if (!wanted.has(`${r.task_id}|${r.at}`)) q.deleteReminder.run(userId, r.task_id, r.at);
   }
   for (const w of wanted.values()) {
-    // Hat ein geöffnetes Gerät die Erinnerung schon angezeigt, nicht noch einmal pushen
-    q.insertReminder.run(userId, w.id, w.at, w.title, w.fired ? 1 : 0);
+    // Immer pushen – auch wenn ein anderes, geöffnetes Gerät die Erinnerung schon gezeigt hat.
+    // Nur sehr alte, bereits gezeigte Erinnerungen nicht nachträglich schicken.
+    const stale = w.fired && w.at < now - 15 * 60000;
+    q.insertReminder.run(userId, w.id, w.at, w.title, stale ? 1 : 0);
     q.updateReminderTitle.run(w.title, userId, w.id, w.at);
   }
+  scheduleNext();
 }
+
+// Wartezeiten zwischen erneuten Versuchen, wenn kein Gerät erreicht wurde
+const RETRY = [30e3, 2 * 60e3, 5 * 60e3, 15 * 60e3, 30 * 60e3, 60 * 60e3];
+const retryLater = db.prepare('UPDATE reminders SET attempts = attempts + 1, next_try = ?, pending_subs = ? WHERE user_id = ? AND task_id = ? AND at = ?');
 
 let checking = false;
 async function sendDueReminders() {
@@ -267,21 +316,42 @@ async function sendDueReminders() {
   checking = true;
   try {
     const now = Date.now();
-    for (const r of q.dueReminders.all(now)) {
-      q.markSent.run(r.user_id, r.task_id, r.at);
-      if (now - r.at > 6 * 3600000) continue; // zu alt, z. B. nach langer Ausfallzeit
-      await pushToUser(r.user_id, {
-        title: 'Erinnerung', body: r.title, tag: 'rem-' + r.task_id, taskId: r.task_id, url: '/?task=' + encodeURIComponent(r.task_id),
-      });
+    for (const r of q.dueReminders.all(now, now)) {
+      if (now - r.at > 12 * 3600000) { q.markSent.run(r.user_id, r.task_id, r.at); continue; } // zu alt
+      // Beim ersten Versuch alle Geräte, danach nur die, die gestört waren
+      const only = r.pending_subs ? JSON.parse(r.pending_subs) : null;
+      const res = await pushToUser(r.user_id, {
+        title: 'Erinnerung', body: r.title, tag: 'rem-' + r.task_id, taskId: r.task_id,
+        url: '/?task=' + encodeURIComponent(r.task_id), at: r.at,
+      }, { only });
+      if (!res.failed.length || r.attempts >= RETRY.length) {
+        q.markSent.run(r.user_id, r.task_id, r.at);
+      } else {
+        retryLater.run(now + RETRY[r.attempts], JSON.stringify(res.failed), r.user_id, r.task_id, r.at);
+      }
     }
   } catch (e) {
     console.error('Erinnerungen:', e);
   } finally {
     checking = false;
+    scheduleNext();
   }
 }
-setInterval(sendDueReminders, 15000).unref();
-setInterval(() => q.purgeReminders.run(Date.now() - 30 * 86400000), 24 * 3600 * 1000).unref();
+
+// Genau zum nächsten fälligen Zeitpunkt aufwachen (statt nur alle paar Sekunden nachzusehen)
+const nextDue = db.prepare('SELECT MIN(COALESCE(next_try, at)) AS t FROM reminders WHERE sent = 0');
+let wakeTimer = null;
+function scheduleNext() {
+  clearTimeout(wakeTimer);
+  const t = nextDue.get()?.t;
+  if (!t) return;
+  const delay = Math.max(0, Math.min(t - Date.now(), 60000));
+  wakeTimer = setTimeout(sendDueReminders, delay);
+  wakeTimer.unref();
+}
+setInterval(sendDueReminders, 30000).unref(); // Sicherheitsnetz
+scheduleNext();
+setInterval(() => { q.purgeReminders.run(Date.now() - 30 * 86400000); q.purgeDead.run(Date.now() - 90 * 86400000); }, 24 * 3600 * 1000).unref();
 
 /* ---------------------------------------------------------
    Live-Benachrichtigungen (Server-Sent Events)
@@ -446,7 +516,11 @@ async function handleApi(req, res, url) {
     const s = body.subscription || {};
     if (typeof s.endpoint !== 'string' || !/^https:\/\//.test(s.endpoint) || s.endpoint.length > 1000
       || typeof s.keys?.p256dh !== 'string' || typeof s.keys?.auth !== 'string') return fail(res, 400, 'Ungültiges Push-Abo.');
-    q.upsertSub.run(s.endpoint, user.id, s.keys.p256dh, s.keys.auth, String(req.headers['user-agent'] || '').slice(0, 200), Date.now());
+    // Ist dieses Abo schon als abgelaufen bekannt, soll das Gerät ein neues anlegen
+    if (isDead.get(s.endpoint)) return send(res, 200, { ok: false, renew: true });
+    if (typeof body.oldEndpoint === 'string' && body.oldEndpoint !== s.endpoint) q.deleteUserSub.run(body.oldEndpoint, user.id);
+    q.upsertSub.run(s.endpoint, user.id, s.keys.p256dh, s.keys.auth, String(body.device || req.headers['user-agent'] || '').slice(0, 200), Date.now());
+    clearDead.run(s.endpoint);
     return send(res, 200, { ok: true });
   }
   if (p === '/api/push/unsubscribe' && m === 'POST') {
@@ -454,8 +528,24 @@ async function handleApi(req, res, url) {
     if (typeof body.endpoint === 'string') q.deleteUserSub.run(body.endpoint, user.id);
     return send(res, 200, { ok: true });
   }
+  if (p === '/api/push/devices' && m === 'GET') {
+    const mine = url.searchParams.get('endpoint') || '';
+    return send(res, 200, {
+      devices: q.subsList.all(user.id).map(d => ({
+        id: sha256(d.endpoint).slice(0, 12), device: d.client, createdAt: d.created_at, lastOk: d.last_ok,
+        lastError: d.last_error, failCount: d.fail_count, thisDevice: d.endpoint === mine,
+        service: (() => { try { return new URL(d.endpoint).hostname; } catch { return ''; } })(),
+      })),
+    });
+  }
+  const dm = p.match(/^\/api\/push\/devices\/([a-f0-9]{12})$/);
+  if (dm && m === 'DELETE') {
+    const d = q.subsList.all(user.id).find(x => sha256(x.endpoint).slice(0, 12) === dm[1]);
+    if (d) q.deleteUserSub.run(d.endpoint, user.id);
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/push/test' && m === 'POST') {
-    const r = await pushToUser(user.id, { title: 'Aufgaben', body: 'Benachrichtigungen funktionieren 🎉', tag: 'test' });
+    const r = await pushToUser(user.id, { title: 'Aufgaben', body: 'Benachrichtigungen funktionieren 🎉', tag: 'test' }, { ttl: 300 });
     if (!r.total) return fail(res, 400, 'Auf diesem Konto sind keine Geräte für Benachrichtigungen angemeldet.');
     return send(res, 200, r);
   }
